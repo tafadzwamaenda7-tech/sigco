@@ -203,7 +203,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
     // invalidate zones price has closed straight through
     for (const z of zones) {
       if (z.invalidated || z.mitigated) continue;
-      const buf = (z.top - z.bottom) * 1.2;
+      const buf = (z.top - z.bottom) * 2.5;
       if ((z.kind === "demand" && cur.c < z.bottom - buf) || (z.kind === "supply" && cur.c > z.top + buf)) {
         z.invalidated = true;
       }
@@ -243,7 +243,9 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
 
       if (pending) {
         const sw = swingsUpTo(h1, i - 1);
-        const ref = dir === 1 ? sw.highs[sw.highs.length - 1] : sw.lows[sw.lows.length - 1];
+        const pool = dir === 1 ? sw.highs : sw.lows;
+        const ref =
+          pool.filter((x) => x.index >= pending.sweepIdx).slice(-1)[0] ?? pool[pool.length - 1];
         const expired = i - pending.startIdx > 24;
         if (ref && ((dir === 1 && c1.c > ref.price) || (dir === -1 && c1.c < ref.price))) {
           const entry = c1.c;
