@@ -291,8 +291,8 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
           !z.mitigated &&
           !z.invalidated &&
           ((dir === 1 && z.kind === "demand") || (dir === -1 && z.kind === "supply")) &&
-          c1.l <= z.top + (z.top - z.bottom) * 0.15 &&
-          c1.h >= z.bottom - (z.top - z.bottom) * 0.15,
+          c1.l <= z.top + (z.top - z.bottom) * 0.35 &&
+          c1.h >= z.bottom - (z.top - z.bottom) * 0.35,
       );
       if (!zone) continue;
 
@@ -306,7 +306,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
 
       let sweptIdx = -1;
       let sweptPrice = 0;
-      for (let k = Math.max(0, i - 14); k <= i; k++) {
+      for (let k = Math.max(0, i - 16); k <= i; k++) {
         if (dir === 1 && h1[k]!.l < liqRef.price) {
           sweptIdx = k;
           sweptPrice = Math.min(sweptPrice || Infinity, h1[k]!.l);
