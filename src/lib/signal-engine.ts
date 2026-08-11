@@ -244,7 +244,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       if (pending) {
         const sw = swingsUpTo(h1, i - 1);
         const ref = dir === 1 ? sw.highs[sw.highs.length - 1] : sw.lows[sw.lows.length - 1];
-        const expired = i - pending.startIdx > 20;
+        const expired = i - pending.startIdx > 24;
         if (ref && ((dir === 1 && c1.c > ref.price) || (dir === -1 && c1.c < ref.price))) {
           const entry = c1.c;
           const stop = pending.sweepPrice;
@@ -280,8 +280,8 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       if (pending) continue;
 
       // premium / discount filter
-      if (dir === 1 && c1.c >= mid) continue;
-      if (dir === -1 && c1.c <= mid) continue;
+      if (dir === 1 && c1.l >= mid) continue;
+      if (dir === -1 && c1.h <= mid) continue;
 
       // zone tap
       const zone = zones.find(
@@ -289,8 +289,8 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
           !z.mitigated &&
           !z.invalidated &&
           ((dir === 1 && z.kind === "demand") || (dir === -1 && z.kind === "supply")) &&
-          c1.l <= z.top &&
-          c1.h >= z.bottom,
+          c1.l <= z.top + (z.top - z.bottom) * 0.15 &&
+          c1.h >= z.bottom - (z.top - z.bottom) * 0.15,
       );
       if (!zone) continue;
 
@@ -298,13 +298,13 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       const sw = swingsUpTo(h1, i - 1);
       const liqRef =
         dir === 1
-          ? sw.lows.filter((x) => x.index >= i - 24).slice(-1)[0]
-          : sw.highs.filter((x) => x.index >= i - 24).slice(-1)[0];
+          ? sw.lows.filter((x) => x.index >= i - 40).slice(-1)[0]
+          : sw.highs.filter((x) => x.index >= i - 40).slice(-1)[0];
       if (!liqRef) continue;
 
       let sweptIdx = -1;
       let sweptPrice = 0;
-      for (let k = Math.max(0, i - 10); k <= i; k++) {
+      for (let k = Math.max(0, i - 14); k <= i; k++) {
         if (dir === 1 && h1[k]!.l < liqRef.price) {
           sweptIdx = k;
           sweptPrice = Math.min(sweptPrice || Infinity, h1[k]!.l);
