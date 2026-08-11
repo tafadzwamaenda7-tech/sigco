@@ -203,7 +203,8 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
     // invalidate zones price has closed straight through
     for (const z of zones) {
       if (z.invalidated || z.mitigated) continue;
-      if ((z.kind === "demand" && cur.c < z.bottom) || (z.kind === "supply" && cur.c > z.top)) {
+      const buf = (z.top - z.bottom) * 1.2;
+      if ((z.kind === "demand" && cur.c < z.bottom - buf) || (z.kind === "supply" && cur.c > z.top + buf)) {
         z.invalidated = true;
       }
     }
