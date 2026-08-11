@@ -241,13 +241,16 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       if (i < 30 || i >= h1.length) break;
       const c1 = h1[i]!;
 
+      if (pending && pending.dir !== dir) pending = null;
+
       if (pending) {
+        const pdir = pending.dir;
         const sw = swingsUpTo(h1, i - 1);
-        const pool = dir === 1 ? sw.highs : sw.lows;
+        const pool = pdir === 1 ? sw.highs : sw.lows;
         const ref =
           pool.filter((x) => x.index >= pending.sweepIdx).slice(-1)[0] ?? pool[pool.length - 1];
         const expired = i - pending.startIdx > 24;
-        if (ref && ((dir === 1 && c1.c > ref.price) || (dir === -1 && c1.c < ref.price))) {
+        if (ref && ((pdir === 1 && c1.c > ref.price) || (pdir === -1 && c1.c < ref.price))) {
           const entry = c1.c;
           const stop = pending.sweepPrice;
           const target = pending.target;
@@ -257,7 +260,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
           if (rr >= 1.3) {
             pending.zone.mitigated = true;
             signals.push({
-              direction: dir === 1 ? "BUY" : "SELL",
+              direction: pdir === 1 ? "BUY" : "SELL",
               time: c1.t,
               barIndex: i,
               entry,
