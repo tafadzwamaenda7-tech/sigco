@@ -137,13 +137,13 @@ function swingsUpTo(c: Candle[], end: number) {
   const highs: Swing[] = [];
   const lows: Swing[] = [];
   for (let i = K; i <= end - K; i++) {
-    const h = c[i].h;
-    const l = c[i].l;
+    const h = c[i]!.h;
+    const l = c[i]!.l;
     let isH = true;
     let isL = true;
     for (let j = 1; j <= K; j++) {
-      if (c[i - j].h >= h || c[i + j].h >= h) isH = false;
-      if (c[i - j].l <= l || c[i + j].l <= l) isL = false;
+      if (c[i - j]!.h >= h || c[i + j]!.h >= h) isH = false;
+      if (c[i - j]!.l <= l || c[i + j]!.l <= l) isL = false;
     }
     if (isH) highs.push({ index: i, price: h });
     if (isL) lows.push({ index: i, price: l });
@@ -184,10 +184,10 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
   for (let b = 20; b < h4.length; b++) {
     const { highs, lows } = swingsUpTo(h4, b - 1);
     if (highs.length < 2 || lows.length < 2) continue;
-    const h1a = highs[highs.length - 1];
-    const h2a = highs[highs.length - 2];
-    const l1a = lows[lows.length - 1];
-    const l2a = lows[lows.length - 2];
+    const h1a = highs[highs.length - 1]!;
+    const h2a = highs[highs.length - 2]!;
+    const l1a = lows[lows.length - 1]!;
+    const l2a = lows[lows.length - 2]!;
 
     const localBias: EngineResult["bias"] =
       h1a.price > h2a.price && l1a.price > l2a.price
@@ -197,20 +197,20 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
           : "range";
 
     const mid = (h1a.price + l1a.price) / 2;
-    const cur = h4[b];
+    const cur = h4[b]!;
 
     // break of structure -> zone formation
     if (localBias === "bullish" && cur.c > h1a.price) {
       for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
-        if (h4[j].c < h4[j].o) {
-          zones.push({ kind: "demand", top: Math.max(h4[j].o, h4[j].c), bottom: h4[j].l, index: j, mitigated: false });
+        if (h4[j]!.c < h4[j]!.o) {
+          zones.push({ kind: "demand", top: Math.max(h4[j]!.o, h4[j]!.c), bottom: h4[j]!.l, index: j, mitigated: false });
           break;
         }
       }
     } else if (localBias === "bearish" && cur.c < l1a.price) {
       for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
-        if (h4[j].c > h4[j].o) {
-          zones.push({ kind: "supply", top: h4[j].h, bottom: Math.min(h4[j].o, h4[j].c), index: j, mitigated: false });
+        if (h4[j]!.c > h4[j]!.o) {
+          zones.push({ kind: "supply", top: h4[j]!.h, bottom: Math.min(h4[j]!.o, h4[j]!.c), index: j, mitigated: false });
           break;
         }
       }
@@ -229,7 +229,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
     for (let s = 0; s < 4; s++) {
       const i = b * 4 + s;
       if (i < 30 || i >= h1.length) break;
-      const c1 = h1[i];
+      const c1 = h1[i]!;
 
       if (pending) {
         const sw = swingsUpTo(h1, i - 1);
@@ -294,13 +294,13 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       let sweptIdx = -1;
       let sweptPrice = 0;
       for (let k = Math.max(0, i - 10); k <= i; k++) {
-        if (dir === 1 && h1[k].l < liqRef.price) {
+        if (dir === 1 && h1[k]!.l < liqRef.price) {
           sweptIdx = k;
-          sweptPrice = Math.min(sweptPrice || Infinity, h1[k].l);
+          sweptPrice = Math.min(sweptPrice || Infinity, h1[k]!.l);
         }
-        if (dir === -1 && h1[k].h > liqRef.price) {
+        if (dir === -1 && h1[k]!.h > liqRef.price) {
           sweptIdx = k;
-          sweptPrice = Math.max(sweptPrice, h1[k].h);
+          sweptPrice = Math.max(sweptPrice, h1[k]!.h);
         }
       }
       if (sweptIdx < 0) continue;
