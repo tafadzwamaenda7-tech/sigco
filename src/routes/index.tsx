@@ -52,8 +52,14 @@ function Chart({
   h1: Candle[];
   result: EngineResult;
 }) {
-  const start = Math.max(0, h1.length - VISIBLE);
-  const slice = h1.slice(start);
+  // Keep the newest window, but pan back if the latest signal fired outside it
+  const last = result.signals[result.signals.length - 1];
+  let end = h1.length;
+  if (last && last.barIndex < h1.length - VISIBLE) {
+    end = Math.min(h1.length, last.barIndex + Math.floor(VISIBLE * 0.35));
+  }
+  const start = Math.max(0, end - VISIBLE);
+  const slice = h1.slice(start, end);
   const W = 1000;
   const H = 460;
   const padR = 74;
@@ -182,7 +188,7 @@ function Chart({
       })}
 
       {result.signals
-        .filter((s) => s.barIndex >= start)
+        .filter((s) => s.barIndex >= start && s.barIndex < end)
         .map((s) => {
           const i = s.barIndex - start;
           const buy = s.direction === "BUY";
