@@ -80,7 +80,7 @@ function Chart({
   min -= span0 * 0.06;
   max += span0 * 0.06;
   const zonesVisible = result.zones
-    .filter((z) => z.bottom > min && z.top < max && z.top - z.bottom < (max - min) * 0.28)
+    .filter((z) => !z.invalidated && z.bottom > min && z.top < max && z.top - z.bottom < (max - min) * 0.28)
     .slice(-4);
 
   const y = (p: number) => padT + ((max - p) / (max - min)) * (H - padT - padB);
@@ -342,7 +342,7 @@ function Index() {
           <section className="rounded-lg border border-hairline bg-panel/70 p-4">
             <div className="flex flex-wrap gap-2">
               <Chip label="4H bias" value={result.bias} tone={biasTone} />
-              <Chip label="Zones live" value={String(result.zones.filter((z) => !z.mitigated).length)} />
+              <Chip label="Zones live" value={String(result.zones.filter((z) => !z.mitigated && !z.invalidated).length)} />
               <Chip label="Signals" value={String(result.signals.length)} />
               <Chip
                 label="Equilibrium"

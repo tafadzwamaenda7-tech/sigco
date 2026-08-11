@@ -12,6 +12,7 @@ export type Zone = {
   bottom: number;
   index: number;
   mitigated: boolean;
+  invalidated: boolean;
 };
 
 export type Signal = {
@@ -199,18 +200,26 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
     const mid = (h1a.price + l1a.price) / 2;
     const cur = h4[b]!;
 
+    // invalidate zones price has closed straight through
+    for (const z of zones) {
+      if (z.invalidated || z.mitigated) continue;
+      if ((z.kind === "demand" && cur.c < z.bottom) || (z.kind === "supply" && cur.c > z.top)) {
+        z.invalidated = true;
+      }
+    }
+
     // break of structure -> zone formation
     if (localBias === "bullish" && cur.c > h1a.price) {
       for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
         if (h4[j]!.c < h4[j]!.o) {
-          zones.push({ kind: "demand", top: Math.max(h4[j]!.o, h4[j]!.c), bottom: h4[j]!.l, index: j, mitigated: false });
+          zones.push({ kind: "demand", top: Math.max(h4[j]!.o, h4[j]!.c), bottom: h4[j]!.l, index: j, mitigated: false, invalidated: false });
           break;
         }
       }
     } else if (localBias === "bearish" && cur.c < l1a.price) {
       for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
         if (h4[j]!.c > h4[j]!.o) {
-          zones.push({ kind: "supply", top: h4[j]!.h, bottom: Math.min(h4[j]!.o, h4[j]!.c), index: j, mitigated: false });
+          zones.push({ kind: "supply", top: h4[j]!.h, bottom: Math.min(h4[j]!.o, h4[j]!.c), index: j, mitigated: false, invalidated: false });
           break;
         }
       }
@@ -277,6 +286,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       const zone = zones.find(
         (z) =>
           !z.mitigated &&
+          !z.invalidated &&
           ((dir === 1 && z.kind === "demand") || (dir === -1 && z.kind === "supply")) &&
           c1.l <= z.top &&
           c1.h >= z.bottom,
