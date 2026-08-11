@@ -70,14 +70,12 @@ function Chart({
     min = Math.min(min, l);
     max = Math.max(max, l);
   }
-  const zonesVisible = result.zones.filter((z) => z.bottom < max * 1.02 && z.top > min * 0.98).slice(-6);
-  for (const z of zonesVisible) {
-    min = Math.min(min, z.bottom);
-    max = Math.max(max, z.top);
-  }
-  const span = max - min || 1;
-  min -= span * 0.06;
-  max += span * 0.06;
+  const span0 = max - min || 1;
+  min -= span0 * 0.06;
+  max += span0 * 0.06;
+  const zonesVisible = result.zones
+    .filter((z) => z.bottom > min && z.top < max && z.top - z.bottom < (max - min) * 0.28)
+    .slice(-4);
 
   const y = (p: number) => padT + ((max - p) / (max - min)) * (H - padT - padB);
   const cw = (W - padR) / slice.length;
@@ -116,7 +114,8 @@ function Chart({
             strokeDasharray="4 4"
           />
           <text
-            x={8}
+            x={W - padR - 8}
+            textAnchor="end"
             y={y(z.top) - 4}
             fontSize={10}
             letterSpacing={1}
@@ -187,7 +186,7 @@ function Chart({
         .map((s) => {
           const i = s.barIndex - start;
           const buy = s.direction === "BUY";
-          const py = buy ? y(h1[s.barIndex]!.l) + 16 : y(h1[s.barIndex]!.h) - 8;
+          const py = buy ? y(h1[s.barIndex]!.l) + 15 : y(h1[s.barIndex]!.h) - 7;
           return (
             <text
               key={s.time}
@@ -337,7 +336,7 @@ function Index() {
           <section className="rounded-lg border border-hairline bg-panel/70 p-4">
             <div className="flex flex-wrap gap-2">
               <Chip label="4H bias" value={result.bias} tone={biasTone} />
-              <Chip label="Zones" value={String(result.zones.length)} />
+              <Chip label="Zones live" value={String(result.zones.filter((z) => !z.mitigated).length)} />
               <Chip label="Signals" value={String(result.signals.length)} />
               <Chip
                 label="Equilibrium"
