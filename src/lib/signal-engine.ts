@@ -1,3 +1,5 @@
+import { ema } from "@/lib/indicators";
+
 export type Candle = {
   t: number;
   o: number;
@@ -5,6 +7,15 @@ export type Candle = {
   l: number;
   c: number;
 };
+
+/** Signal archetype. `structure` = classic 1H ICT setup; `sniper` = the same
+ *  setup upgraded by a 5M sweep-and-reclaim at the zone. */
+export type SignalKind = "structure" | "sniper" | "range" | "breakout" | "scalp";
+
+/** Confluence grade assigned to every signal from objective factors
+ *  (reward-to-risk, HTF alignment, premium/discount depth, zone quality,
+ *  sweep/reclaim evidence, confirmation momentum). A+ = rare deep confluence. */
+export type SignalGrade = "A+" | "A" | "B" | "C";
 
 export type Zone = {
   kind: "demand" | "supply";
@@ -16,6 +27,7 @@ export type Zone = {
 };
 
 export type Signal = {
+  kind: SignalKind;
   direction: "BUY" | "SELL";
   time: number;
   barIndex: number;
@@ -24,24 +36,42 @@ export type Signal = {
   target: number;
   rr: number;
   reasons: string[];
+  /** Zone tapped for structure/sniper setups — kept as an internal reference
+   *  for scoring (and later arbitration). */
+  zone?: Zone;
+  /** 0-100 confluence score (also exposed as `confidence`). */
+  score: number;
+  grade: SignalGrade;
+  /** 0-100 confidence — mirrors `score`. */
+  confidence: number;
+  /** Human-readable factors behind the grade. */
+  qualityFactors: string[];
 };
 
 export type Instrument = {
   symbol: string;
   label: string;
   category: "FX" | "SYN";
+  /** Deriv websocket symbol (e.g. "frxEURUSD", "R_75"). */
+  derivSymbol: string;
   base: number;
   vol: number;
   trend: number;
   digits: number;
+  /** FX: price distance of one pip (0.0001; 0.01 for JPY). 0 for synthetics. */
+  pip: number;
+  /** FX: USD per pip per 1 unit. 0 for synthetics. */
+  usdPerPip: number;
+  /** SYN: USD per 1.0 index point per 1 unit. 0 for FX. */
+  usdPerPoint: number;
 };
 
 export const INSTRUMENTS: Instrument[] = [
-  { symbol: "EURUSD", label: "EUR/USD", category: "FX", base: 1.085, vol: 0.0012, trend: 0.9, digits: 5 },
-  { symbol: "GBPUSD", label: "GBP/USD", category: "FX", base: 1.2715, vol: 0.0016, trend: 1.0, digits: 5 },
-  { symbol: "USDJPY", label: "USD/JPY", category: "FX", base: 156.4, vol: 0.19, trend: 1.1, digits: 3 },
-  { symbol: "V75", label: "Volatility 75", category: "SYN", base: 250000, vol: 900, trend: 1.25, digits: 2 },
-  { symbol: "BOOM500", label: "Boom 500", category: "SYN", base: 9450, vol: 22, trend: 0.8, digits: 3 },
+  { symbol: "EURUSD", label: "EUR/USD", category: "FX", derivSymbol: "frxEURUSD", base: 1.085, vol: 0.0012, trend: 0.9, digits: 5, pip: 0.0001, usdPerPip: 1, usdPerPoint: 0 },
+  { symbol: "GBPUSD", label: "GBP/USD", category: "FX", derivSymbol: "frxGBPUSD", base: 1.2715, vol: 0.0016, trend: 1.0, digits: 5, pip: 0.0001, usdPerPip: 1, usdPerPoint: 0 },
+  { symbol: "USDJPY", label: "USD/JPY", category: "FX", derivSymbol: "frxUSDJPY", base: 156.4, vol: 0.19, trend: 1.1, digits: 3, pip: 0.01, usdPerPip: 1, usdPerPoint: 0 },
+  { symbol: "V75", label: "Volatility 75", category: "SYN", derivSymbol: "R_75", base: 250000, vol: 900, trend: 1.25, digits: 2, pip: 0, usdPerPip: 0, usdPerPoint: 0.1 },
+  { symbol: "BOOM500", label: "Boom 500", category: "SYN", derivSymbol: "BOOM500", base: 9450, vol: 22, trend: 0.8, digits: 3, pip: 0, usdPerPip: 0, usdPerPoint: 0.1 },
 ];
 
 /* ---------- deterministic PRNG ---------- */
@@ -158,18 +188,646 @@ export type EngineResult = {
   signals: Signal[];
   equilibrium: number | null;
   liquidity: number[];
+  /** Daily (rolled-up 4H) trend every signal is checked against. */
+  daily: DailyBias | null;
+  /** Session at the latest bar. */
+  session: TradeSession;
 };
 
 function fmt(v: number, digits: number) {
   return v.toFixed(digits);
 }
 
-export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineResult {
+/** Wilder-smoothed average true range, aligned to the input array (0 until `period` bars warm up). */
+export function atr(c: Candle[], period: number): number[] {
+  const out = new Array<number>(c.length).fill(0);
+  for (let i = 1; i < c.length; i++) {
+    const tr = Math.max(
+      c[i]!.h - c[i]!.l,
+      Math.abs(c[i]!.h - c[i - 1]!.c),
+      Math.abs(c[i]!.l - c[i - 1]!.c),
+    );
+    out[i] = i < period ? tr : (out[i - 1]! * (period - 1) + tr) / period;
+  }
+  return out;
+}
+
+export type SignalBase = Omit<Signal, "score" | "grade" | "confidence" | "qualityFactors">;
+
+/* ---------- higher-timeframe & session confluence ---------- */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export type DailyBias = {
+  trend: "up" | "down" | "flat";
+  /** Share of recent days agreeing with the trend (0..1). */
+  strength: number;
+  lastClose: number;
+  prevClose: number;
+  /** Number of daily closes sampled. */
+  days: number;
+};
+
+/**
+ * Rolls 4H candles into UTC days (last close per day) and reads the trend off
+ * the most recent 8 daily closes. Requires at least 3 full days. This is the
+ * one-more-lap bias every intraday signal is checked against.
+ */
+export function buildDailyBias(h4: Candle[]): DailyBias | null {
+  const days: Candle[] = [];
+  for (const c of h4) {
+    const dayStart = Math.floor(c.t / DAY_MS) * DAY_MS;
+    const last = days[days.length - 1];
+    if (last && last.t === dayStart) {
+      last.c = c.c;
+    } else {
+      days.push({ t: dayStart, o: c.o, h: c.h, l: c.l, c: c.c });
+    }
+  }
+  if (days.length < 3) return null;
+  const look = days.slice(-8);
+  let up = 0;
+  let down = 0;
+  for (let i = 1; i < look.length; i++) {
+    if (look[i]!.c > look[i - 1]!.c) up++;
+    else if (look[i]!.c < look[i - 1]!.c) down++;
+  }
+  const n = look.length - 1;
+  const u = up / n;
+  const d = down / n;
+  const trend: DailyBias["trend"] = u >= 0.55 && u > d ? "up" : d >= 0.55 && d > u ? "down" : "flat";
+  return {
+    trend,
+    strength: trend === "flat" ? 0 : Math.max(u, d),
+    lastClose: look[n]!.c,
+    prevClose: look[n - 1]!.c,
+    days: look.length,
+  };
+}
+
+export type TradeSession = "asia" | "london" | "ny" | "overlap";
+
+export const SESSION_LABEL: Record<TradeSession, string> = {
+  asia: "Asia",
+  london: "London",
+  ny: "New York",
+  overlap: "London/NY",
+};
+
+/** UTC-hour sessions: London 07–16, New York 12–21, their overlap 12–16,
+ *  everything else Asia. */
+export function sessionAt(timeMs: number): TradeSession {
+  const h = new Date(timeMs).getUTCHours();
+  const london = h >= 7 && h < 16;
+  const ny = h >= 12 && h < 21;
+  if (london && ny) return "overlap";
+  if (london) return "london";
+  if (ny) return "ny";
+  return "asia";
+}
+
+/* ---------- quality scoring ---------- */
+
+/** Objective confluence inputs for scoring a signal. Only the fields relevant
+ *  to a given archetype need to be supplied. */
+export type QualityCtx = {
+  h4: Candle[];
+  h1?: Candle[];
+  m5?: Candle[];
+  bias: EngineResult["bias"];
+  equilibrium: number | null;
+  zone?: Zone;
+  /** Confirmation candle body ÷ its own ATR (0..1). */
+  confirmationBody?: number;
+  /** Range: box height ÷ ATR (1-2 is the sweet spot). */
+  boxVsAtr?: number;
+  /** Range/breakout: number of edge touches. */
+  touches?: number;
+  /** Breakout: close beyond the edge ÷ ATR. */
+  decisiveness?: number;
+  /** Scalp: EMA20-EMA50 gap ÷ 5M ATR. */
+  emaSpread?: number;
+  /** Higher-timeframe (daily) trend confluence. */
+  htf?: DailyBias;
+  /** Current trading session. */
+  session?: TradeSession;
+};
+
+/**
+ * Grades a signal from objective confluence. Components are additive and
+ * capped at 100: reward-to-risk (20), 4H bias alignment (15), premium/discount
+ * placement (15), zone quality (15), sweep/reclaim evidence (12), setup
+ * geometry (10), and confirmation momentum (10). A+ ≥ 85, A ≥ 70, B ≥ 55, C below.
+ */
+export function computeQuality(s: SignalBase, ctx: QualityCtx) {
+  const buy = s.direction === "BUY";
+  const factors: string[] = [];
+  let score = 0;
+
+  if (s.rr >= 2) {
+    score += 20;
+    factors.push("≥ 2:1 reward-to-risk");
+  } else if (s.rr >= 1.5) {
+    score += 14;
+    factors.push("1.5–2:1 reward-to-risk");
+  } else {
+    score += 8;
+    factors.push(`${s.rr.toFixed(1)}:1 reward-to-risk`);
+  }
+
+  if (ctx.bias !== "range") {
+    const aligned = (buy && ctx.bias === "bullish") || (!buy && ctx.bias === "bearish");
+    if (aligned) {
+      score += 15;
+      factors.push(`Aligned with ${ctx.bias} 4H structure`);
+    } else {
+      score += 4;
+      factors.push("Counter to the prevailing 4H bias");
+    }
+  } else {
+    score += 8;
+    factors.push("No 4H bias — mean-reversion context");
+  }
+
+  if (ctx.equilibrium != null) {
+    const h4Atr = atr(ctx.h4, 14)[ctx.h4.length - 1] ?? 0;
+    const side = buy ? ctx.equilibrium - s.entry : s.entry - ctx.equilibrium;
+    if (side > 0) {
+      const depth = h4Atr > 0 ? Math.min(side / h4Atr, 1) : 0.5;
+      score += 8 + Math.round(depth * 7);
+      factors.push(depth >= 0.5 ? "Deep discount/premium entry" : "Entry within discount/premium");
+    } else {
+      score += 2;
+      factors.push("Entry at or past equilibrium");
+    }
+  } else {
+    score += 5;
+  }
+
+  if (s.kind === "structure" || s.kind === "sniper") {
+    if (ctx.zone) {
+      const h4Atr = atr(ctx.h4, 14)[ctx.h4.length - 1] ?? 0;
+      const height = ctx.zone.top - ctx.zone.bottom;
+      const fresh = ctx.h4.length - 1 - ctx.zone.index <= 6;
+      if (h4Atr > 0 && height < h4Atr) {
+        score += 8;
+        factors.push("Tight zone (< 1 × ATR)");
+      } else {
+        score += 4;
+        factors.push("Wide zone");
+      }
+      if (fresh) {
+        score += 7;
+        factors.push("Zone freshly formed by BOS");
+      }
+    } else {
+      score += 5;
+    }
+    if (s.kind === "sniper") {
+      score += 12;
+      factors.push("5M sweep & reclaim at the zone");
+    } else {
+      score += 5;
+      factors.push("Liquidity sweep before reclaim");
+    }
+  }
+
+  if (s.kind === "range") {
+    if (ctx.boxVsAtr != null) {
+      const sweet = Math.min(ctx.boxVsAtr / 2, 1);
+      score += Math.round(sweet * 10);
+      factors.push(sweet >= 0.8 ? "Textbook compression box" : "Compressed box");
+    }
+    if (ctx.touches != null) score += Math.min(ctx.touches * 1.5, 10);
+    score += 5;
+    factors.push("Fade at the box edge — defined invalidation");
+  }
+
+  if (s.kind === "breakout") {
+    if (ctx.touches != null) score += Math.min(ctx.touches * 1.2, 10);
+    if (ctx.decisiveness != null) {
+      const d = Math.min(ctx.decisiveness, 1);
+      score += Math.round(d * 15);
+      factors.push(d >= 0.6 ? "High-conviction close beyond the level" : "Marginal close beyond the level");
+    }
+  }
+
+  if (s.kind === "scalp") {
+    if (ctx.emaSpread != null) score += Math.min(ctx.emaSpread * 20, 12);
+    score += 5;
+    factors.push("5M pullback-and-reclaim in bias direction");
+  }
+
+  if (ctx.htf && ctx.htf.trend !== "flat" && ctx.htf.strength >= 0.55) {
+    const aligned = (buy && ctx.htf.trend === "up") || (!buy && ctx.htf.trend === "down");
+    if (aligned) {
+      score += 8;
+      factors.push(`Aligned with the ${ctx.htf.trend} daily trend`);
+    } else {
+      score -= 5;
+      factors.push(`Against the ${ctx.htf.trend} daily trend`);
+    }
+  }
+
+  if (ctx.session && (s.kind === "scalp" || s.kind === "breakout")) {
+    if (ctx.session === "asia") {
+      score -= 3;
+      factors.push("Asia session — thin liquidity");
+    } else {
+      score += 4;
+      factors.push(
+        ctx.session === "overlap"
+          ? "London/NY overlap — liquid session"
+          : `Liquid ${SESSION_LABEL[ctx.session]} session`,
+      );
+    }
+  }
+
+  if (ctx.confirmationBody != null) {
+    const b = Math.min(ctx.confirmationBody, 1);
+    score += Math.round(b * 10);
+    if (b >= 0.6) factors.push("Strong confirmation candle");
+  }
+
+  const clamped = Math.min(100, Math.max(40, Math.round(score)));
+  const grade: SignalGrade = clamped >= 85 ? "A+" : clamped >= 70 ? "A" : clamped >= 55 ? "B" : "C";
+  return { score: clamped, grade, confidence: clamped, factors };
+}
+
+/** Tags a freshly built signal with its confluence grade. */
+function withQuality(s: SignalBase, ctx: QualityCtx): Signal {
+  const q = computeQuality(s, ctx);
+  return { ...s, score: q.score, grade: q.grade, confidence: q.confidence, qualityFactors: q.factors };
+}
+
+/* ---------- conflict arbitration ---------- */
+
+const M5_MS = 5 * 60 * 1000;
+const H1_MS = 60 * 60 * 1000;
+
+/** Dedupe / opposition cooldowns per archetype, in ms. `dedupe` merges
+ *  near-identical repeats of the same setup; `oppose` drops the weaker of two
+ *  opposite-direction setups firing within the window. */
+export const ARBITRATE_WINDOWS: Record<SignalKind, { dedupe: number; oppose: number }> = {
+  structure: { dedupe: 48 * H1_MS, oppose: 24 * H1_MS },
+  sniper: { dedupe: 48 * H1_MS, oppose: 24 * H1_MS },
+  range: { dedupe: 24 * H1_MS, oppose: 24 * H1_MS },
+  breakout: { dedupe: 8 * H1_MS, oppose: 8 * H1_MS },
+  scalp: { dedupe: 3 * H1_MS, oppose: 2 * H1_MS },
+};
+
+/**
+ * Reduces a raw signal list for one instrument to the setups a trader can act
+ * on without contradiction:
+ *  1. Near-identical repeats (same kind + direction, close entry, inside the
+ *     dedupe window) collapse to the highest-confluence one.
+ *  2. Opposite-direction setups firing inside the oppose window collapse to
+ *     the higher-scored one — the weaker setup is suppressed.
+ * Keeps the returned list in chronological order.
+ */
+export function arbitrateSignals(signals: Signal[], h4: Candle[]): Signal[] {
+  if (signals.length < 2) return signals;
+  const atr4 = atr(h4, 14)[h4.length - 1] ?? 0;
+  const entryTol = Math.max(atr4 * 1.2, 1e-9);
+
+  const byScore = [...signals].sort((a, b) => b.score - a.score);
+
+  const deduped: Signal[] = [];
+  for (const sig of byScore) {
+    const win = ARBITRATE_WINDOWS[sig.kind].dedupe;
+    const dup = deduped.find(
+      (k) =>
+        k.kind === sig.kind &&
+        k.direction === sig.direction &&
+        Math.abs(k.entry - sig.entry) <= entryTol &&
+        Math.abs(k.time - sig.time) <= win,
+    );
+    if (dup) continue;
+    deduped.push(sig);
+  }
+
+  const final: Signal[] = [];
+  for (const sig of deduped) {
+    const win = ARBITRATE_WINDOWS[sig.kind].oppose;
+    const opp = final.find((k) => k.direction !== sig.direction && Math.abs(k.time - sig.time) <= win);
+    if (opp) continue;
+    final.push(sig);
+  }
+
+  return final.sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Ranging-market fades on 4H. Detects a box formed by the recent swing highs /
+ * lows whose height is small relative to ATR (compression), requires the last
+ * few closes to stay inside it, then fades a rejection wick off either edge,
+ * targeting the opposite edge.
+ */
+function detectRange(
+  inst: Instrument,
+  h4: Candle[],
+  bias: EngineResult["bias"],
+  equilibrium: number | null,
+  daily: DailyBias | null,
+): Signal[] {
+  const out: Signal[] = [];
+  if (h4.length < 40) return out;
+  const last = h4.length - 1;
+  const { highs, lows } = swingsUpTo(h4, last);
+
+  const winStart = Math.max(0, last - 36);
+  const winHighs = highs.filter((x) => x.index >= winStart);
+  const winLows = lows.filter((x) => x.index >= winStart);
+  if (winHighs.length < 3 || winLows.length < 3) return out;
+
+  const boxHigh = Math.max(...winHighs.map((x) => x.price));
+  const boxLow = Math.min(...winLows.map((x) => x.price));
+  const height = boxHigh - boxLow;
+  const curAtr = atr(h4, 14)[last] ?? 0;
+  if (curAtr <= 0 || height <= 0 || height > curAtr * 4.5 || height < curAtr * 0.5) return out;
+
+  const cur = h4[last]!;
+  const tol = height * 0.12;
+  const inside = h4
+    .slice(last - 4, last + 1)
+    .every((b) => b.c <= boxHigh + tol && b.c >= boxLow - tol);
+  if (!inside) return out;
+
+  const buy = cur.l <= boxLow + tol && cur.c > boxLow + tol * 0.4 && cur.c < boxLow + height * 0.4;
+  const sell = cur.h >= boxHigh - tol && cur.c < boxHigh - tol * 0.4 && cur.c > boxHigh - height * 0.4;
+  if (!buy && !sell) return out;
+
+  const entry = buy ? boxLow : boxHigh;
+  const stop = buy ? boxLow - curAtr * 0.5 : boxHigh + curAtr * 0.5;
+  const target = buy ? boxHigh : boxLow;
+  const risk = Math.abs(entry - stop);
+  const reward = Math.abs(target - entry);
+  const rr = risk > 0 ? reward / risk : 0;
+  if (rr < 1.3) return out;
+
+  out.push(
+    withQuality(
+      {
+        kind: "range",
+        direction: buy ? "BUY" : "SELL",
+        time: cur.t,
+        barIndex: last,
+        entry,
+        stop,
+        target,
+        rr,
+        reasons: [
+          `Range box ${fmt(boxHigh, inst.digits)} / ${fmt(boxLow, inst.digits)} (${fmt(height, inst.digits)} tall)`,
+          `${fmt(curAtr, inst.digits)} ATR compression — price respecting the box`,
+          buy ? "Rejection wick at the lower edge" : "Rejection wick at the upper edge",
+          `Limit fade at the edge, target the opposite edge for ${rr.toFixed(1)}:1`,
+        ],
+      },
+      {
+        h4,
+        bias,
+        equilibrium,
+        boxVsAtr: curAtr > 0 ? height / curAtr : 0,
+        touches: winHighs.length + winLows.length,
+        confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(cur.t),
+      },
+    ),
+  );
+  return out;
+}
+
+/**
+ * Breakouts on 1H. Finds a tight trailing consolidation box (height within
+ * 2.5 × ATR, several touches), then trades a decisive close beyond an edge
+ * toward a measured move equal to the box height.
+ */
+function detectBreakout(
+  inst: Instrument,
+  h1: Candle[],
+  h4: Candle[],
+  bias: EngineResult["bias"],
+  equilibrium: number | null,
+  daily: DailyBias | null,
+): Signal[] {
+  const out: Signal[] = [];
+  if (h1.length < 40) return out;
+  const last = h1.length - 1;
+  const cur = h1[last]!;
+  const curAtr = atr(h1, 14)[last] ?? 0;
+  if (curAtr <= 0) return out;
+
+  const win = Math.min(36, last);
+  let boxHigh = -Infinity;
+  let boxLow = Infinity;
+  for (let i = last - win; i < last; i++) {
+    boxHigh = Math.max(boxHigh, h1[i]!.h);
+    boxLow = Math.min(boxLow, h1[i]!.l);
+  }
+  const height = boxHigh - boxLow;
+  if (height <= 0 || height > curAtr * 4.5) return out;
+
+  const tol = height * 0.12;
+  let touches = 0;
+  for (let i = last - win; i < last; i++) {
+    const b = h1[i]!;
+    if (b.h >= boxHigh - tol || b.l <= boxLow + tol) touches++;
+  }
+  if (touches < 4) return out;
+
+  const buy = cur.c > boxHigh && cur.c - boxHigh > curAtr * 0.35;
+  const sell = cur.c < boxLow && boxLow - cur.c > curAtr * 0.35;
+  if (!buy && !sell) return out;
+
+  const entry = buy ? boxHigh : boxLow;
+  const mid = (boxHigh + boxLow) / 2;
+  const stop = mid;
+  const target = buy ? boxHigh + height : boxLow - height;
+  const risk = Math.abs(entry - stop);
+  const reward = Math.abs(target - entry);
+  const rr = risk > 0 ? reward / risk : 0;
+  if (rr < 1.2) return out;
+
+  out.push(
+    withQuality(
+      {
+        kind: "breakout",
+        direction: buy ? "BUY" : "SELL",
+        time: cur.t,
+        barIndex: last,
+        entry,
+        stop,
+        target,
+        rr,
+        reasons: [
+          `${win}-bar consolidation ${fmt(boxHigh, inst.digits)} / ${fmt(boxLow, inst.digits)} (${fmt(height, inst.digits)} tall)`,
+          `${touches} edge touches — equilibrium building`,
+          buy ? "Decisive close above resistance" : "Decisive close below support",
+          `Break entry at the level, stop at box mid, measured-move target ${fmt(target, inst.digits)} for ${rr.toFixed(1)}:1`,
+        ],
+      },
+      {
+        h4,
+        h1,
+        bias,
+        equilibrium,
+        touches,
+        decisiveness: curAtr > 0 ? (buy ? cur.c - boxHigh : boxLow - cur.c) / curAtr : 0,
+        confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(cur.t),
+      },
+    ),
+  );
+  return out;
+}
+
+/**
+ * Scalps on 5M, always in the 4H bias direction. Waits for a pullback that
+ * dips to the fast EMA and reclaims it while the slow EMA holds — a 5M
+ * micro change of character on the higher-timeframe tailwind.
+ */
+function detectScalp(
+  inst: Instrument,
+  m5: Candle[] | undefined,
+  h4: Candle[],
+  htfBias: EngineResult["bias"],
+  equilibrium: number | null,
+  daily: DailyBias | null,
+): Signal[] {
+  const out: Signal[] = [];
+  if (!m5 || m5.length < 200) return out;
+  if (htfBias !== "bullish" && htfBias !== "bearish") return out;
+
+  const last = m5.length - 1;
+  const closes = m5.map((c) => c.c);
+  const e20 = ema(closes, 20)[last]!;
+  const e50 = ema(closes, 50)[last]!;
+  const curAtr = atr(m5, 14)[last] ?? 0;
+  if (curAtr <= 0) return out;
+
+  const cur = m5[last]!;
+  const prev = m5[last - 1];
+  if (!prev) return out;
+
+  const bull =
+    htfBias === "bullish" &&
+    e20 > e50 &&
+    cur.c > e20 &&
+    cur.c > prev.c &&
+    prev.l <= e20 &&
+    prev.c > e50 &&
+    cur.l >= e50 * 0.9995;
+  const bear =
+    htfBias === "bearish" &&
+    e20 < e50 &&
+    cur.c < e20 &&
+    cur.c < prev.c &&
+    prev.h >= e20 &&
+    prev.c < e50 &&
+    cur.h <= e50 * 1.0005;
+  if (!bull && !bear) return out;
+
+  const entry = cur.c;
+  const stop = bull
+    ? Math.min(prev.l, e50) - curAtr * 0.1
+    : Math.max(prev.h, e50) + curAtr * 0.1;
+  const risk = Math.abs(entry - stop);
+  const reward = risk * 1.8;
+  const target = bull ? entry + reward : entry - reward;
+
+  out.push(
+    withQuality(
+      {
+        kind: "scalp",
+        direction: bull ? "BUY" : "SELL",
+        time: cur.t,
+        barIndex: last,
+        entry,
+        stop,
+        target,
+        rr: 1.8,
+        reasons: [
+          `${htfBias} 4H structure tailwind`,
+          `5M pullback to EMA20 ${fmt(e20, inst.digits)} — EMA50 ${fmt(e50, inst.digits)} holding`,
+          bull ? "Dip bought back above the fast EMA" : "Rally sold back under the fast EMA",
+          `Scalp for 1.8:1 with a ${fmt(curAtr, inst.digits)} ATR-sized leash`,
+        ],
+      },
+      {
+        h4,
+        m5,
+        bias: htfBias,
+        equilibrium,
+        emaSpread: curAtr > 0 ? Math.abs(e20 - e50) / curAtr : 0,
+        confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(cur.t),
+      },
+    ),
+  );
+  return out;
+}
+
+/**
+ * Upgrades structure setups to `sniper` when a 5M liquidity sweep below/above
+ * the entry was reclaimed inside the signal's 1H window, at ≥ 2:1 — the rare
+ * A+ confluence setup.
+ */
+function upgradeToSniper(
+  inst: Instrument,
+  signals: Signal[],
+  m5: Candle[] | undefined,
+  h4: Candle[],
+  bias: EngineResult["bias"],
+  equilibrium: number | null,
+  daily: DailyBias | null,
+): void {
+  if (!m5 || m5.length === 0) return;
+  for (const s of signals) {
+    if (s.kind !== "structure" || s.rr < 2) continue;
+    const win = m5.filter((c) => c.t >= s.time && c.t < s.time + H1_MS);
+    if (win.length < 3) continue;
+    const buy = s.direction === "BUY";
+    let swept = false;
+    let reclaimed = false;
+    for (const c of win) {
+      if (buy ? c.l < s.entry : c.h > s.entry) swept = true;
+      if (swept && (buy ? c.c > s.entry : c.c < s.entry)) {
+        reclaimed = true;
+        break;
+      }
+    }
+    if (swept && reclaimed) {
+      s.kind = "sniper";
+      s.reasons.push("5M sweep & reclaim at the zone — high-probability sniper entry");
+      const q = computeQuality(s, {
+        h4,
+        h1: [],
+        ...(m5 ? { m5 } : {}),
+        bias,
+        equilibrium,
+        ...(s.zone ? { zone: s.zone } : {}),
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(s.time),
+      });
+      s.score = q.score;
+      s.grade = q.grade;
+      s.confidence = q.confidence;
+      s.qualityFactors = q.factors;
+    }
+  }
+}
+
+export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Candle[]): EngineResult {
   const zones: Zone[] = [];
   const signals: Signal[] = [];
   let bias: EngineResult["bias"] = "range";
   let equilibrium: number | null = null;
   let liquidity: number[] = [];
+  const daily = buildDailyBias(h4);
+  const session = sessionAt(h4[h4.length - 1]?.t ?? Date.now());
 
   type Pending = {
     zone: Zone;
@@ -181,6 +839,8 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
     reasons: string[];
   };
   let pending: Pending | null = null;
+
+  const h1Atr = atr(h1, 14);
 
   for (let b = 20; b < h4.length; b++) {
     const { highs, lows } = swingsUpTo(h4, b - 1);
@@ -244,35 +904,61 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       if (pending && pending.dir !== dir) pending = null;
 
       if (pending) {
-        const pdir = pending.dir;
+        const cur = pending;
+        const pdir = cur.dir;
         const sw = swingsUpTo(h1, i - 1);
         const pool = pdir === 1 ? sw.highs : sw.lows;
         const ref =
-          pool.filter((x) => x.index >= pending.sweepIdx).slice(-1)[0] ?? pool[pool.length - 1];
-        const expired = i - pending.startIdx > 24;
+          pool.filter((x) => x.index >= cur.sweepIdx).slice(-1)[0] ?? pool[pool.length - 1];
+        const expired = i - cur.startIdx > 24;
         if (ref && ((pdir === 1 && c1.c > ref.price) || (pdir === -1 && c1.c < ref.price))) {
           const entry = c1.c;
-          const stop = pending.sweepPrice;
-          const target = pending.target;
+          const stop = cur.sweepPrice;
+          const target = cur.target;
           const risk = Math.abs(entry - stop);
           const reward = Math.abs(target - entry);
           const rr = risk > 0 ? reward / risk : 0;
-          if (rr >= 1.3) {
-            pending.zone.mitigated = true;
-            signals.push({
-              direction: pdir === 1 ? "BUY" : "SELL",
-              time: c1.t,
-              barIndex: i,
-              entry,
-              stop,
-              target,
-              rr,
-              reasons: [
-                ...pending.reasons,
-                "1H change of character confirmed reversal",
-                `Risk:reward ${rr.toFixed(1)}:1`,
-              ],
-            });
+          const a1 = h1Atr[i] ?? 0;
+          // The stop sits below the swept liquidity for a BUY / above it for a
+          // SELL. If the entry has traded through the swept level (price broke
+          // it instead of reclaiming it), the stop would sit on the wrong side
+          // of entry — that setup is invalid, not a signal. The stop must also
+          // be a real distance away (≥ 20% of 1H ATR) and the R:R sane, or the
+          // "change of character" is just bar noise.
+          const validStop = pdir === 1 ? stop < entry : stop > entry;
+          if (validStop && rr >= 1.3 && rr <= 10 && risk >= a1 * 0.2) {
+            cur.zone.mitigated = true;
+            signals.push(
+              withQuality(
+                {
+                  kind: "structure",
+                  direction: pdir === 1 ? "BUY" : "SELL",
+                  time: c1.t,
+                  barIndex: i,
+                  entry,
+                  stop,
+                  target,
+                  rr,
+                  zone: cur.zone,
+                  reasons: [
+                    ...cur.reasons,
+                    "1H change of character confirmed reversal",
+                    `Risk:reward ${rr.toFixed(1)}:1`,
+                  ],
+                },
+                {
+                  h4,
+                  h1,
+                  ...(m5 ? { m5 } : {}),
+                  bias: localBias,
+                  equilibrium: mid,
+                  zone: cur.zone,
+                  confirmationBody: a1 > 0 ? Math.abs(c1.c - c1.o) / a1 : 0,
+                  ...(daily ? { htf: daily } : {}),
+                  session: sessionAt(c1.t),
+                },
+              ),
+            );
             pending = null;
             continue;
           }
@@ -289,7 +975,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
       if (dir === -1 && c1.h <= mid) continue;
 
       // zone tap
-      const zone = zones.find(
+      const zone: Zone | undefined = zones.find(
         (z) =>
           !z.mitigated &&
           !z.invalidated &&
@@ -340,15 +1026,318 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[]): EngineR
     }
   }
 
-  return { bias, zones, signals, equilibrium, liquidity };
+  upgradeToSniper(inst, signals, m5, h4, bias, equilibrium, daily);
+  signals.push(...detectRange(inst, h4, bias, equilibrium, daily));
+  signals.push(...detectBreakout(inst, h1, h4, bias, equilibrium, daily));
+  signals.push(...detectScalp(inst, m5, h4, bias, equilibrium, daily));
+  signals.sort((a, b) => a.time - b.time);
+  const arbitrated = arbitrateSignals(signals, h4);
+
+  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session };
+}
+
+/* ---------- backtest & signal stats ---------- */
+
+export type BacktestOutcome = "win" | "loss" | "open";
+
+export type BacktestSample = {
+  kind: SignalKind;
+  direction: "BUY" | "SELL";
+  time: number;
+  outcome: BacktestOutcome;
+  /** Realized R: +rr on a win, -1 on a loss, current R (0..rr) for open trades. */
+  realizedR: number;
+  grade: SignalGrade;
+  score: number;
+};
+
+export type KindStats = {
+  /** Closed samples only (win + loss). */
+  n: number;
+  wins: number;
+  winRate: number;
+  /** Mean realized R across closed samples — the expectancy per trade, in R. */
+  avgR: number;
+  expectancy: number;
+  /** Still open / not resolved within the lookahead window. */
+  open: number;
+  avgScore: number;
+};
+
+export type BacktestStats = {
+  samples: BacktestSample[];
+  perKind: Partial<Record<SignalKind, KindStats>>;
+  total: KindStats;
+  period: { start: number; end: number };
+};
+
+/**
+ * Walks `candles` forward from `startIdx` and resolves a signal: target touch
+ * before stop = win (+rr), stop before target = loss (-1R), otherwise open —
+ * reported with the current floating R so open trades still show progress.
+ */
+function evaluateForward(
+  sig: Signal,
+  candles: Candle[],
+  startIdx: number,
+  lookahead: number,
+): { outcome: BacktestOutcome; realizedR: number } {
+  const buy = sig.direction === "BUY";
+  for (let i = startIdx; i < Math.min(candles.length, startIdx + lookahead); i++) {
+    const c = candles[i]!;
+    if (buy) {
+      if (c.l <= sig.stop) return { outcome: "loss", realizedR: -1 };
+      if (c.h >= sig.target) return { outcome: "win", realizedR: sig.rr };
+    } else {
+      if (c.h >= sig.stop) return { outcome: "loss", realizedR: -1 };
+      if (c.l <= sig.target) return { outcome: "win", realizedR: sig.rr };
+    }
+  }
+  const last = candles[Math.min(candles.length - 1, startIdx + lookahead - 1)];
+  const risk = Math.abs(sig.entry - sig.stop);
+  let r = 0;
+  if (risk > 0 && last) {
+    r = buy ? (last.c - sig.entry) / risk : (sig.entry - last.c) / risk;
+    r = Math.max(-1, Math.min(r, sig.rr));
+  }
+  return { outcome: "open", realizedR: r };
+}
+
+function tallyStats(samples: BacktestSample[]): KindStats {
+  const closed = samples.filter((s) => s.outcome !== "open");
+  const wins = closed.filter((s) => s.outcome === "win").length;
+  const n = closed.length;
+  return {
+    n,
+    wins,
+    winRate: n > 0 ? wins / n : 0,
+    avgR: n > 0 ? closed.reduce((a, s) => a + s.realizedR, 0) / n : 0,
+    expectancy: n > 0 ? closed.reduce((a, s) => a + s.realizedR, 0) / n : 0,
+    open: samples.length - n,
+    avgScore: samples.length > 0 ? samples.reduce((a, s) => a + s.score, 0) / samples.length : 0,
+  };
+}
+
+/**
+ * Backtests every setup the engine can reconstruct across the full history:
+ * structure/sniper setups come from the main pass (they form mid-history and
+ * have forward data); range/breakout/scalp setups are re-detected on every
+ * rolling window so they also get resolved outcomes. All samples are run
+ * through the same arbitration as live signals, then evaluated forward on
+ * their native timeframe (1H for structure/range/breakout, 5M for scalps).
+ */
+export function backtestInstrument(
+  inst: Instrument,
+  h4: Candle[],
+  h1: Candle[],
+  m5?: Candle[],
+): BacktestStats {
+  const detected: Signal[] = [];
+  const h1Start = 0;
+
+  const result = runEngine(inst, h4, h1, m5);
+  const finalBias = result.bias;
+  const finalEq = result.equilibrium;
+  for (const s of result.signals) {
+    if (s.kind !== "scalp") detected.push(s);
+  }
+
+  for (let b = 40; b < h4.length; b++) {
+    const suffix = h4.slice(0, b + 1);
+    const { highs, lows } = swingsUpTo(suffix, b - 1);
+    if (highs.length < 2 || lows.length < 2) continue;
+    const h1a = highs[highs.length - 1]!;
+    const h2a = highs[highs.length - 2]!;
+    const l1a = lows[lows.length - 1]!;
+    const l2a = lows[lows.length - 2]!;
+    const localBias: EngineResult["bias"] =
+      h1a.price > h2a.price && l1a.price > l2a.price
+        ? "bullish"
+        : h1a.price < h2a.price && l1a.price < l2a.price
+          ? "bearish"
+          : "range";
+    detected.push(...detectRange(inst, suffix, localBias, (h1a.price + l1a.price) / 2, result.daily));
+  }
+
+  for (let i = 40; i < h1.length; i++) {
+    detected.push(...detectBreakout(inst, h1.slice(0, i + 1), h4, finalBias, finalEq, result.daily));
+  }
+
+  if (m5 && m5.length > 240) {
+    for (let i = 200; i < m5.length; i++) {
+      detected.push(...detectScalp(inst, m5.slice(0, i + 1), h4, finalBias, finalEq, result.daily));
+    }
+  }
+
+  const kept = arbitrateSignals(detected, h4);
+  const samples: BacktestSample[] = [];
+
+  for (const s of kept) {
+    let candles: Candle[];
+    let startIdx: number;
+    let lookahead: number;
+    if (s.kind === "scalp") {
+      candles = m5 ?? [];
+      startIdx = s.barIndex + 1;
+      lookahead = 36;
+    } else if (s.kind === "range") {
+      candles = h1;
+      startIdx = (s.barIndex + 1) * 4;
+      lookahead = 48;
+    } else {
+      candles = h1;
+      startIdx = s.barIndex + 1;
+      lookahead = 48;
+    }
+    if (candles.length === 0) continue;
+    const ev = evaluateForward(s, candles, startIdx, lookahead);
+    samples.push({
+      kind: s.kind,
+      direction: s.direction,
+      time: s.time,
+      outcome: ev.outcome,
+      realizedR: ev.realizedR,
+      grade: s.grade,
+      score: s.score,
+    });
+  }
+
+  const perKind: BacktestStats["perKind"] = {};
+  for (const kind of ["structure", "sniper", "range", "breakout", "scalp"] as const) {
+    const ofKind = samples.filter((s) => s.kind === kind);
+    if (ofKind.length > 0) perKind[kind] = tallyStats(ofKind);
+  }
+
+  const period = {
+    start: Math.min(...(samples.map((s) => s.time).length ? samples.map((s) => s.time) : [0])),
+    end: Math.max(...(samples.map((s) => s.time).length ? samples.map((s) => s.time) : [0])),
+  };
+
+  return { samples, perKind, total: tallyStats(samples), period };
 }
 
 export type InstrumentData = {
   inst: Instrument;
   h4: Candle[];
   h1: Candle[];
+  /** 5M candles for scalping (empty in the sim fallback — only live feeds provide them). */
+  m5: Candle[];
+  /** View-only series for the extra timeframes (empty in the sim fallback). */
+  m1: Candle[];
+  m15: Candle[];
+  d1: Candle[];
   result: EngineResult;
 };
+
+/* ---------- trade management ---------- */
+
+export type ManageAction = "scale" | "trail" | "target" | "stop" | "time";
+
+export type ManageStep = {
+  action: ManageAction;
+  /** R level where the step triggers (null for time stops). */
+  atR: number | null;
+  /** Price at the trigger (null for time stops). */
+  price: number | null;
+  label: string;
+};
+
+export type ManagementPlan = {
+  /** Bank 1R on half the position. */
+  partialPrice: number;
+  /** After the partial, trail the stop to breakeven. */
+  trailPrice: number;
+  /** Run the remainder to the original target. */
+  fullTargetPrice: number;
+  /** Bars before the time stop exits. */
+  timeStopBars: number;
+  steps: ManageStep[];
+};
+
+/** Time-stop bars per archetype: scalps are 5M bars, everything else is 1H bars. */
+const TIME_STOP_BARS: Record<SignalKind, number> = {
+  scalp: 12,
+  breakout: 24,
+  range: 24,
+  structure: 48,
+  sniper: 48,
+};
+
+/**
+ * Turns a signal into a concrete exit sequence:
+ *  1. Scale out half at +1R and bank it.
+ *  2. Move the stop on the remainder to breakeven.
+ *  3. Run to the full target.
+ *  4. Hard stop / invalidation below the original stop.
+ *  5. Time stop — flat if nothing has resolved inside the window.
+ */
+export function buildManagementPlan(sig: Signal): ManagementPlan {
+  const buy = sig.direction === "BUY";
+  const risk = Math.abs(sig.entry - sig.stop) || 1;
+  const partial = buy ? sig.entry + risk : sig.entry - risk;
+  const timeBars = TIME_STOP_BARS[sig.kind];
+  const timeFrame = sig.kind === "scalp" ? "5M" : "1H";
+  const invalidation = buy ? "below" : "above";
+
+  return {
+    partialPrice: partial,
+    trailPrice: sig.entry,
+    fullTargetPrice: sig.target,
+    timeStopBars: timeBars,
+    steps: [
+      { action: "scale", atR: 1, price: partial, label: "Scale out 50% — bank 1R" },
+      { action: "trail", atR: 0, price: sig.entry, label: "Trail stop on the remainder to breakeven" },
+      { action: "target", atR: sig.rr, price: sig.target, label: `Run the remainder to ${sig.rr.toFixed(1)}R` },
+      { action: "stop", atR: -1, price: sig.stop, label: `Hard invalidation ${invalidation} the original stop` },
+      { action: "time", atR: null, price: null, label: `Time stop — flat if unresolved after ${timeBars} ${timeFrame} bars` },
+    ],
+  };
+}
+
+/* ---------- risk & position sizing ---------- */
+
+export type PositionSize = {
+  /** Risk budget in USD. */
+  riskUsd: number;
+  /** Stop distance in price terms. */
+  stopDistance: number;
+  /** Stop distance in pips (FX only, 0 for synthetics). */
+  stopPips: number;
+  /** USD per 1.0 price move per 1 unit (pip-adjusted for FX). */
+  perPointPerUnit: number;
+  /** Recommended size in units. */
+  units: number;
+  /** Max loss if stopped (≈ riskUsd). */
+  lossUsd: number;
+  /** Profit at the full target. */
+  winUsd: number;
+  rr: number;
+};
+
+/**
+ * Sizes a signal to a fixed USD risk budget using each instrument's per-unit
+ * contract value — pip value for FX, point value for synthetics. Demo
+ * assumptions, configurable on the Instrument: 1 FX unit = $1/pip, 1 synthetic
+ * unit = $0.10/point. `units = riskUsd ÷ (stop distance × per-point value)`.
+ */
+export function suggestPositionSize(sig: Signal, inst: Instrument, riskUsd: number): PositionSize {
+  const stopDistance = Math.abs(sig.entry - sig.stop) || 1e-9;
+  const fx = inst.category === "FX";
+  const pip = inst.pip > 0 ? inst.pip : 1;
+  const perPointPerUnit = fx ? inst.usdPerPip / pip : inst.usdPerPoint;
+  const stopPips = fx ? stopDistance / pip : 0;
+  const units = perPointPerUnit > 0 ? riskUsd / (stopDistance * perPointPerUnit) : 0;
+  return {
+    riskUsd,
+    stopDistance,
+    stopPips,
+    perPointPerUnit,
+    units,
+    lossUsd: units * stopDistance * perPointPerUnit,
+    winUsd: riskUsd * sig.rr,
+    rr: sig.rr,
+  };
+}
 
 let cache: Record<string, InstrumentData> | null = null;
 
@@ -358,7 +1347,16 @@ export function getAllData(): Record<string, InstrumentData> {
   for (const inst of INSTRUMENTS) {
     const h4 = build4H(inst);
     const h1 = build1H(inst, h4);
-    out[inst.symbol] = { inst, h4, h1, result: runEngine(inst, h4, h1) };
+    out[inst.symbol] = {
+      inst,
+      h4,
+      h1,
+      m5: [],
+      m1: [],
+      m15: [],
+      d1: [],
+      result: runEngine(inst, h4, h1),
+    };
   }
   cache = out;
   return out;
@@ -371,4 +1369,12 @@ export const RULES = [
   "Entry only on a tap back into an unmitigated zone",
   "Liquidity sweep of a recent 1H swing before reclaim",
   "1H change of character confirmation with minimum 1.3:1 risk:reward",
+  "Sniper entries: same setup plus a 5M sweep & reclaim at the zone, ≥ 2:1",
+  "Scalp setups only fire on a 5M EMA pullback-and-reclaim aligned with 4H structure",
+  "Range-bound markets are faded at the box edges toward the opposite edge",
+  "Breakouts trade a measured move once price decisively clears the consolidation box",
+  "Conflicting setups on one symbol are arbitrated — near-identical repeats and opposite-direction signals inside a short window collapse to the highest-confluence setup",
+  "Every signal is checked against the daily trend (rolled up from 4H) — aligned signals score higher, counter-trend signals are penalized",
+  "Scalp and breakout signals score higher in the liquid London / New York sessions and lower in Asia",
+  "Position size is fixed to a USD risk budget by the stop distance and each instrument's per-unit contract value (1 FX unit = $1/pip, 1 synthetic unit = $0.10/point — demo assumptions)",
 ];
