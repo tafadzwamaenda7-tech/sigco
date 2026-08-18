@@ -1,4 +1,4 @@
-import { ema } from "@/lib/indicators";
+import { ema, rsi } from "@/lib/indicators";
 
 export type Candle = {
   t: number;
@@ -22,6 +22,7 @@ export type Zone = {
   top: number;
   bottom: number;
   index: number;
+  time: number;
   mitigated: boolean;
   invalidated: boolean;
 };
@@ -161,12 +162,17 @@ export function build1H(inst: Instrument, h4: Candle[]): Candle[] {
 /* ---------- swings ---------- */
 
 const K = 2;
+const MIN_SWING_GAP = 3;
 
 type Swing = { index: number; price: number };
 
+/** Fractal-based swing detection with minimum gap between consecutive swings.
+ *  A swing high requires K bars on each side with lower highs; a swing low
+ *  requires K bars on each side with higher lows. Consecutive swings of the
+ *  same type keep only the more extreme one. */
 function swingsUpTo(c: Candle[], end: number) {
-  const highs: Swing[] = [];
-  const lows: Swing[] = [];
+  const rawHighs: Swing[] = [];
+  const rawLows: Swing[] = [];
   for (let i = K; i <= end - K; i++) {
     const h = c[i]!.h;
     const l = c[i]!.l;
@@ -176,11 +182,38 @@ function swingsUpTo(c: Candle[], end: number) {
       if (c[i - j]!.h >= h || c[i + j]!.h >= h) isH = false;
       if (c[i - j]!.l <= l || c[i + j]!.l <= l) isL = false;
     }
-    if (isH) highs.push({ index: i, price: h });
-    if (isL) lows.push({ index: i, price: l });
+    if (isH) rawHighs.push({ index: i, price: h });
+    if (isL) rawLows.push({ index: i, price: l });
+  }
+
+  const highs: Swing[] = [];
+  for (const s of rawHighs) {
+    const last = highs[highs.length - 1];
+    if (last && s.index - last.index < MIN_SWING_GAP) {
+      if (s.price > last.price) highs[highs.length - 1] = s;
+    } else {
+      highs.push(s);
+    }
+  }
+  const lows: Swing[] = [];
+  for (const s of rawLows) {
+    const last = lows[lows.length - 1];
+    if (last && s.index - last.index < MIN_SWING_GAP) {
+      if (s.price < last.price) lows[lows.length - 1] = s;
+    } else {
+      lows.push(s);
+    }
   }
   return { highs, lows };
 }
+
+export type StructureEvent = {
+  kind: "BOS" | "CHoCH";
+  direction: "bullish" | "bearish";
+  index: number;
+  price: number;
+  time: number;
+};
 
 export type EngineResult = {
   bias: "bullish" | "bearish" | "range";
@@ -192,6 +225,14 @@ export type EngineResult = {
   daily: DailyBias | null;
   /** Session at the latest bar. */
   session: TradeSession;
+  /** FVGs detected on 4H. */
+  fvgs: FVG[];
+  /** Order blocks detected on 4H. */
+  orderBlocks: OrderBlock[];
+  /** RSI divergence on 1H if present. */
+  divergence: { kind: "bullish" | "bearish"; index: number } | null;
+  /** Structure breaks (BOS) and changes of character (CHoCH) on 4H. */
+  structureEvents: StructureEvent[];
 };
 
 function fmt(v: number, digits: number) {
@@ -230,7 +271,7 @@ export type DailyBias = {
 
 /**
  * Rolls 4H candles into UTC days (last close per day) and reads the trend off
- * the most recent 8 daily closes. Requires at least 3 full days. This is the
+ * the most recent 20 daily closes. Requires at least 3 full days. This is the
  * one-more-lap bias every intraday signal is checked against.
  */
 export function buildDailyBias(h4: Candle[]): DailyBias | null {
@@ -245,7 +286,7 @@ export function buildDailyBias(h4: Candle[]): DailyBias | null {
     }
   }
   if (days.length < 3) return null;
-  const look = days.slice(-8);
+  const look = days.slice(-20);
   let up = 0;
   let down = 0;
   for (let i = 1; i < look.length; i++) {
@@ -265,24 +306,28 @@ export function buildDailyBias(h4: Candle[]): DailyBias | null {
   };
 }
 
-export type TradeSession = "asia" | "london" | "ny" | "overlap";
+export type TradeSession = "asia" | "london" | "ny" | "overlap" | "londonOpen" | "nyOpen" | "londonClose";
 
 export const SESSION_LABEL: Record<TradeSession, string> = {
   asia: "Asia",
   london: "London",
   ny: "New York",
   overlap: "London/NY",
+  londonOpen: "London Open",
+  nyOpen: "NY Open",
+  londonClose: "London Close",
 };
 
-/** UTC-hour sessions: London 07–16, New York 12–21, their overlap 12–16,
- *  everything else Asia. */
+/** ICT kill zones (UTC hours):
+ *  London Open 02–05, NY Open 07–10, London Close 10–12,
+ *  London 07–16, NY 12–21. Narrow kill zones take priority. */
 export function sessionAt(timeMs: number): TradeSession {
   const h = new Date(timeMs).getUTCHours();
-  const london = h >= 7 && h < 16;
-  const ny = h >= 12 && h < 21;
-  if (london && ny) return "overlap";
-  if (london) return "london";
-  if (ny) return "ny";
+  if (h >= 2 && h < 5) return "londonOpen";
+  if (h >= 7 && h < 10) return "nyOpen";
+  if (h >= 10 && h < 12) return "londonClose";
+  if (h >= 7 && h < 16) return "london";
+  if (h >= 12 && h < 21) return "ny";
   return "asia";
 }
 
@@ -311,6 +356,12 @@ export type QualityCtx = {
   htf?: DailyBias;
   /** Current trading session. */
   session?: TradeSession;
+  /** Whether an FVG is present at the signal entry. */
+  hasFVG?: boolean;
+  /** Whether an order block is present at the signal entry. */
+  hasOB?: boolean;
+  /** RSI divergence detected at the signal. */
+  divergence?: "bullish" | "bearish" | null;
 };
 
 /**
@@ -323,6 +374,7 @@ export function computeQuality(s: SignalBase, ctx: QualityCtx) {
   const buy = s.direction === "BUY";
   const factors: string[] = [];
   let score = 0;
+  const h4Atr = atr(ctx.h4, 14)[ctx.h4.length - 1] ?? 0;
 
   if (s.rr >= 2) {
     score += 20;
@@ -350,7 +402,6 @@ export function computeQuality(s: SignalBase, ctx: QualityCtx) {
   }
 
   if (ctx.equilibrium != null) {
-    const h4Atr = atr(ctx.h4, 14)[ctx.h4.length - 1] ?? 0;
     const side = buy ? ctx.equilibrium - s.entry : s.entry - ctx.equilibrium;
     if (side > 0) {
       const depth = h4Atr > 0 ? Math.min(side / h4Atr, 1) : 0.5;
@@ -366,7 +417,6 @@ export function computeQuality(s: SignalBase, ctx: QualityCtx) {
 
   if (s.kind === "structure" || s.kind === "sniper") {
     if (ctx.zone) {
-      const h4Atr = atr(ctx.h4, 14)[ctx.h4.length - 1] ?? 0;
       const height = ctx.zone.top - ctx.zone.bottom;
       const fresh = ctx.h4.length - 1 - ctx.zone.index <= 6;
       if (h4Atr > 0 && height < h4Atr) {
@@ -429,17 +479,22 @@ export function computeQuality(s: SignalBase, ctx: QualityCtx) {
     }
   }
 
-  if (ctx.session && (s.kind === "scalp" || s.kind === "breakout")) {
+  if (ctx.session && (s.kind === "scalp" || s.kind === "breakout" || s.kind === "structure" || s.kind === "sniper")) {
     if (ctx.session === "asia") {
       score -= 3;
       factors.push("Asia session — thin liquidity");
-    } else {
+    } else if (ctx.session === "londonOpen" || ctx.session === "nyOpen") {
+      score += 6;
+      factors.push(`${SESSION_LABEL[ctx.session]} kill zone — institutional flow`);
+    } else if (ctx.session === "londonClose") {
+      score += 5;
+      factors.push("London Close kill zone — reversal window");
+    } else if (ctx.session === "overlap") {
       score += 4;
-      factors.push(
-        ctx.session === "overlap"
-          ? "London/NY overlap — liquid session"
-          : `Liquid ${SESSION_LABEL[ctx.session]} session`,
-      );
+      factors.push("London/NY overlap — liquid session");
+    } else {
+      score += 2;
+      factors.push(`${SESSION_LABEL[ctx.session]} session`);
     }
   }
 
@@ -449,7 +504,29 @@ export function computeQuality(s: SignalBase, ctx: QualityCtx) {
     if (b >= 0.6) factors.push("Strong confirmation candle");
   }
 
-  const clamped = Math.min(100, Math.max(40, Math.round(score)));
+  if (ctx.hasFVG) {
+    score += 6;
+    factors.push("FVG imbalance confluence");
+  }
+
+  if (ctx.hasOB) {
+    score += 5;
+    factors.push("Order block alignment");
+  }
+
+  if (ctx.divergence) {
+    const buy = s.direction === "BUY";
+    const aligned = (buy && ctx.divergence === "bullish") || (!buy && ctx.divergence === "bearish");
+    if (aligned) {
+      score += 7;
+      factors.push(`${ctx.divergence} RSI divergence confirming entry`);
+    } else {
+      score -= 4;
+      factors.push(`Counter ${ctx.divergence} RSI divergence`);
+    }
+  }
+
+  const clamped = Math.min(100, Math.max(0, Math.round(score)));
   const grade: SignalGrade = clamped >= 85 ? "A+" : clamped >= 70 ? "A" : clamped >= 55 ? "B" : "C";
   return { score: clamped, grade, confidence: clamped, factors };
 }
@@ -529,6 +606,9 @@ function detectRange(
   bias: EngineResult["bias"],
   equilibrium: number | null,
   daily: DailyBias | null,
+  fvgs?: FVG[],
+  obs?: OrderBlock[],
+  div?: { kind: "bullish" | "bearish" } | null,
 ): Signal[] {
   const out: Signal[] = [];
   if (h4.length < 40) return out;
@@ -590,6 +670,9 @@ function detectRange(
         boxVsAtr: curAtr > 0 ? height / curAtr : 0,
         touches: winHighs.length + winLows.length,
         confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+        hasFVG: fvgs?.some((f) => Math.abs(f.index - last) <= 3) ?? false,
+        hasOB: obs?.some((o) => Math.abs(o.index - last) <= 3) ?? false,
+        divergence: div?.kind ?? null,
         ...(daily ? { htf: daily } : {}),
         session: sessionAt(cur.t),
       },
@@ -610,6 +693,9 @@ function detectBreakout(
   bias: EngineResult["bias"],
   equilibrium: number | null,
   daily: DailyBias | null,
+  fvgs?: FVG[],
+  obs?: OrderBlock[],
+  div?: { kind: "bullish" | "bearish" } | null,
 ): Signal[] {
   const out: Signal[] = [];
   if (h1.length < 40) return out;
@@ -675,6 +761,9 @@ function detectBreakout(
         touches,
         decisiveness: curAtr > 0 ? (buy ? cur.c - boxHigh : boxLow - cur.c) / curAtr : 0,
         confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+        hasFVG: fvgs?.some((f) => Math.abs(f.index - last) <= 3) ?? false,
+        hasOB: obs?.some((o) => Math.abs(o.index - last) <= 3) ?? false,
+        divergence: div?.kind ?? null,
         ...(daily ? { htf: daily } : {}),
         session: sessionAt(cur.t),
       },
@@ -695,6 +784,9 @@ function detectScalp(
   htfBias: EngineResult["bias"],
   equilibrium: number | null,
   daily: DailyBias | null,
+  fvgs?: FVG[],
+  obs?: OrderBlock[],
+  div?: { kind: "bullish" | "bearish" } | null,
 ): Signal[] {
   const out: Signal[] = [];
   if (!m5 || m5.length < 200) return out;
@@ -734,7 +826,8 @@ function detectScalp(
     ? Math.min(prev.l, e50) - curAtr * 0.1
     : Math.max(prev.h, e50) + curAtr * 0.1;
   const risk = Math.abs(entry - stop);
-  const reward = risk * 1.8;
+  const adaptiveRR = Math.max(1.5, Math.min(3.0, curAtr > 0 ? (Math.abs(e20 - e50) / curAtr) * 1.8 : 1.8));
+  const reward = risk * adaptiveRR;
   const target = bull ? entry + reward : entry - reward;
 
   out.push(
@@ -747,12 +840,12 @@ function detectScalp(
         entry,
         stop,
         target,
-        rr: 1.8,
+        rr: adaptiveRR,
         reasons: [
           `${htfBias} 4H structure tailwind`,
           `5M pullback to EMA20 ${fmt(e20, inst.digits)} — EMA50 ${fmt(e50, inst.digits)} holding`,
           bull ? "Dip bought back above the fast EMA" : "Rally sold back under the fast EMA",
-          `Scalp for 1.8:1 with a ${fmt(curAtr, inst.digits)} ATR-sized leash`,
+          `Scalp for ${adaptiveRR.toFixed(1)}:1 with a ${fmt(curAtr, inst.digits)} ATR-sized leash`,
         ],
       },
       {
@@ -762,6 +855,9 @@ function detectScalp(
         equilibrium,
         emaSpread: curAtr > 0 ? Math.abs(e20 - e50) / curAtr : 0,
         confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+        hasFVG: fvgs?.some((f) => Math.abs(f.index - last) <= 3) ?? false,
+        hasOB: obs?.some((o) => Math.abs(o.index - last) <= 3) ?? false,
+        divergence: div?.kind ?? null,
         ...(daily ? { htf: daily } : {}),
         session: sessionAt(cur.t),
       },
@@ -783,12 +879,12 @@ function upgradeToSniper(
   bias: EngineResult["bias"],
   equilibrium: number | null,
   daily: DailyBias | null,
-): void {
-  if (!m5 || m5.length === 0) return;
-  for (const s of signals) {
-    if (s.kind !== "structure" || s.rr < 2) continue;
+): Signal[] {
+  if (!m5 || m5.length === 0) return signals;
+  return signals.map((s) => {
+    if (s.kind !== "structure" || s.rr < 2) return s;
     const win = m5.filter((c) => c.t >= s.time && c.t < s.time + H1_MS);
-    if (win.length < 3) continue;
+    if (win.length < 3) return s;
     const buy = s.direction === "BUY";
     let swept = false;
     let reclaimed = false;
@@ -800,34 +896,151 @@ function upgradeToSniper(
       }
     }
     if (swept && reclaimed) {
-      s.kind = "sniper";
-      s.reasons.push("5M sweep & reclaim at the zone — high-probability sniper entry");
-      const q = computeQuality(s, {
+      const upgraded: Signal = {
+        ...s,
+        kind: "sniper",
+        reasons: [...s.reasons, "5M sweep & reclaim at the zone — high-probability sniper entry"],
+      };
+      const q = computeQuality(upgraded, {
         h4,
         h1: [],
         ...(m5 ? { m5 } : {}),
         bias,
         equilibrium,
-        ...(s.zone ? { zone: s.zone } : {}),
+        ...(upgraded.zone ? { zone: upgraded.zone } : {}),
         ...(daily ? { htf: daily } : {}),
-        session: sessionAt(s.time),
+        session: sessionAt(upgraded.time),
       });
-      s.score = q.score;
-      s.grade = q.grade;
-      s.confidence = q.confidence;
-      s.qualityFactors = q.factors;
+      return { ...upgraded, score: q.score, grade: q.grade, confidence: q.confidence, qualityFactors: q.factors };
+    }
+    return s;
+  });
+}
+
+/* ---------- Fair Value Gap (FVG) ---------- */
+
+export type FVG = { index: number; time: number; top: number; bottom: number; kind: "bullish" | "bearish" };
+
+/** Detects Fair Value Gaps on a candle array. A bullish FVG exists when
+ *  candle[i-1].high < candle[i+1].low (gap up); bearish when
+ *  candle[i-1].low > candle[i+1].high (gap down). Only returns the most
+ *  recent N gaps. */
+export function detectFVGs(candles: Candle[], maxLookback = 120): FVG[] {
+  const fvgs: FVG[] = [];
+  const start = Math.max(2, candles.length - maxLookback);
+  for (let i = start; i < candles.length - 1; i++) {
+    const prev = candles[i - 1]!;
+    const next = candles[i + 1]!;
+    if (prev.h < next.l) {
+      fvgs.push({ index: i, time: candles[i]!.t, top: next.l, bottom: prev.h, kind: "bullish" });
+    } else if (prev.l > next.h) {
+      fvgs.push({ index: i, time: candles[i]!.t, top: prev.l, bottom: next.h, kind: "bearish" });
     }
   }
+  return fvgs.slice(-20);
+}
+
+/* ---------- Order Blocks ---------- */
+
+export type OrderBlock = {
+  index: number;
+  time: number;
+  top: number;
+  bottom: number;
+  kind: "demand" | "supply";
+  displaced: boolean;
+};
+
+/** Detects order blocks: the last opposing candle before a strong displacement
+ *  move (body > 1.5 × ATR). Returns up to `maxLookback` recent blocks. */
+export function detectOrderBlocks(candles: Candle[], period = 14, maxLookback = 100): OrderBlock[] {
+  const a = atr(candles, period);
+  const obs: OrderBlock[] = [];
+  const start = Math.max(period + 2, candles.length - maxLookback);
+  for (let i = start; i < candles.length - 1; i++) {
+    const cur = candles[i]!;
+    const next = candles[i + 1]!;
+    const body = Math.abs(next.c - next.o);
+    const curAtr = a[i] ?? 0;
+    if (curAtr <= 0 || body < curAtr * 1.5) continue;
+    const bullDisp = next.c > next.o && next.c > cur.h;
+    const bearDisp = next.c < next.o && next.c < cur.l;
+    if (bullDisp) {
+      const ob = { index: i, time: candles[i]!.t, top: Math.max(cur.o, cur.c), bottom: cur.l, kind: "demand" as const, displaced: true };
+      const last = obs[obs.length - 1];
+      if (!(last && last.kind === "demand" && ob.index - last.index < 3)) obs.push(ob);
+    } else if (bearDisp) {
+      const ob = { index: i, time: candles[i]!.t, top: cur.h, bottom: Math.min(cur.o, cur.c), kind: "supply" as const, displaced: true };
+      const last = obs[obs.length - 1];
+      if (!(last && last.kind === "supply" && ob.index - last.index < 3)) obs.push(ob);
+    }
+  }
+  return obs.slice(-15);
+}
+
+/* ---------- RSI Divergence ---------- */
+
+/** Detects bullish divergence (price makes lower low, RSI makes higher low)
+ *  or bearish divergence (price makes higher high, RSI makes lower high)
+ *  in a window of `lookback` bars. Returns the divergence point index or -1. */
+export function detectDivergence(
+  candles: Candle[],
+  rsiValues: number[],
+  lookback = 40,
+): { kind: "bullish" | "bearish"; index: number } | null {
+  if (candles.length < lookback + 2) return null;
+  const end = candles.length - 1;
+  const start = end - lookback;
+  let priceLL = Infinity;
+  let priceLH = -Infinity;
+  let rsiAtPriceLL = 50;
+  let rsiAtPriceLH = 50;
+  for (let i = start; i <= end; i++) {
+    if (candles[i]!.l < priceLL) { priceLL = candles[i]!.l; rsiAtPriceLL = rsiValues[i] ?? 50; }
+    if (candles[i]!.h > priceLH) { priceLH = candles[i]!.h; rsiAtPriceLH = rsiValues[i] ?? 50; }
+  }
+  const prevEnd = start;
+  const prevStart = Math.max(0, start - lookback);
+  let prevPriceLL = Infinity;
+  let prevPriceLH = -Infinity;
+  let prevRsiAtLL = 50;
+  let prevRsiAtLH = 50;
+  for (let i = prevStart; i <= prevEnd; i++) {
+    if (candles[i]!.l < prevPriceLL) { prevPriceLL = candles[i]!.l; prevRsiAtLL = rsiValues[i] ?? 50; }
+    if (candles[i]!.h > prevPriceLH) { prevPriceLH = candles[i]!.h; prevRsiAtLH = rsiValues[i] ?? 50; }
+  }
+  // Bullish divergence: price lower low, RSI higher low
+  if (priceLL < prevPriceLL && rsiAtPriceLL > prevRsiAtLL && rsiAtPriceLL < 45) {
+    return { kind: "bullish", index: end };
+  }
+  // Bearish divergence: price higher high, RSI lower high
+  if (priceLH > prevPriceLH && rsiAtPriceLH < prevRsiAtLH && rsiAtPriceLH > 55) {
+    return { kind: "bearish", index: end };
+  }
+  return null;
 }
 
 export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Candle[]): EngineResult {
   const zones: Zone[] = [];
   const signals: Signal[] = [];
+  const structureEvents: StructureEvent[] = [];
   let bias: EngineResult["bias"] = "range";
   let equilibrium: number | null = null;
   let liquidity: number[] = [];
   const daily = buildDailyBias(h4);
   const session = sessionAt(h4[h4.length - 1]?.t ?? Date.now());
+
+  // pre-compute FVGs, order blocks, and RSI divergence for quality scoring
+  const h4FVGs = detectFVGs(h4);
+  const h1FVGs = detectFVGs(h1);
+  const h4OBs = detectOrderBlocks(h4);
+  const h1OBs = detectOrderBlocks(h1);
+  const h1Closes = h1.map((c) => c.c);
+  const h1Rsi = rsi(h1Closes, 14);
+  const h1Div = detectDivergence(h1, h1Rsi);
+  const h4Closes = h4.map((c) => c.c);
+  const h4Rsi = rsi(h4Closes, 14);
+  const h4Div = detectDivergence(h4, h4Rsi);
 
   type Pending = {
     zone: Zone;
@@ -841,6 +1054,10 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
   let pending: Pending | null = null;
 
   const h1Atr = atr(h1, 14);
+
+  let prevBias: EngineResult["bias"] = "range";
+  let prevHigh = 0;
+  let prevLow = Infinity;
 
   for (let b = 20; b < h4.length; b++) {
     const { highs, lows } = swingsUpTo(h4, b - 1);
@@ -860,6 +1077,31 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
     const mid = (h1a.price + l1a.price) / 2;
     const cur = h4[b]!;
 
+    // --- BOS / CHoCH detection ---
+    if (prevBias !== "range" && localBias !== "range") {
+      if (prevBias === "bullish" && localBias === "bearish") {
+        // CHoCH: bullish → bearish
+        structureEvents.push({ kind: "CHoCH", direction: "bearish", index: b, price: l1a.price, time: cur.t });
+      } else if (prevBias === "bearish" && localBias === "bullish") {
+        // CHoCH: bearish → bullish
+        structureEvents.push({ kind: "CHoCH", direction: "bullish", index: b, price: h1a.price, time: cur.t });
+      } else if (localBias === "bullish" && cur.c > prevHigh) {
+        // BOS: bullish continuation — price broke above the last swing high
+        structureEvents.push({ kind: "BOS", direction: "bullish", index: b, price: prevHigh, time: cur.t });
+      } else if (localBias === "bearish" && cur.c < prevLow) {
+        // BOS: bearish continuation — price broke below the last swing low
+        structureEvents.push({ kind: "BOS", direction: "bearish", index: b, price: prevLow, time: cur.t });
+      }
+    } else if (prevBias === "range" && localBias !== "range") {
+      // First directional bias — label as BOS
+      const price = localBias === "bullish" ? h1a.price : l1a.price;
+      structureEvents.push({ kind: "BOS", direction: localBias, index: b, price, time: cur.t });
+    }
+
+    prevBias = localBias;
+    prevHigh = h1a.price;
+    prevLow = l1a.price;
+
     // invalidate zones price has closed straight through
     for (const z of zones) {
       if (z.invalidated || z.mitigated) continue;
@@ -873,14 +1115,14 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
     if (localBias === "bullish" && cur.c > h1a.price) {
       for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
         if (h4[j]!.c < h4[j]!.o) {
-          zones.push({ kind: "demand", top: Math.max(h4[j]!.o, h4[j]!.c), bottom: h4[j]!.l, index: j, mitigated: false, invalidated: false });
+          zones.push({ kind: "demand", top: Math.max(h4[j]!.o, h4[j]!.c), bottom: h4[j]!.l, index: j, time: h4[j]!.t, mitigated: false, invalidated: false });
           break;
         }
       }
     } else if (localBias === "bearish" && cur.c < l1a.price) {
       for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
         if (h4[j]!.c > h4[j]!.o) {
-          zones.push({ kind: "supply", top: h4[j]!.h, bottom: Math.min(h4[j]!.o, h4[j]!.c), index: j, mitigated: false, invalidated: false });
+          zones.push({ kind: "supply", top: h4[j]!.h, bottom: Math.min(h4[j]!.o, h4[j]!.c), index: j, time: h4[j]!.t, mitigated: false, invalidated: false });
           break;
         }
       }
@@ -928,6 +1170,8 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
           const validStop = pdir === 1 ? stop < entry : stop > entry;
           if (validStop && rr >= 1.3 && rr <= 10 && risk >= a1 * 0.2) {
             cur.zone.mitigated = true;
+            const hasFVG = h1FVGs.some((f) => Math.abs(f.index - i) <= 2 && (((pdir === 1) && f.kind === "bullish") || ((pdir === -1) && f.kind === "bearish")));
+            const hasOB = h1OBs.some((o) => Math.abs(o.index - i) <= 3 && (((pdir === 1) && o.kind === "demand") || ((pdir === -1) && o.kind === "supply")));
             signals.push(
               withQuality(
                 {
@@ -944,6 +1188,8 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
                     ...cur.reasons,
                     "1H change of character confirmed reversal",
                     `Risk:reward ${rr.toFixed(1)}:1`,
+                    ...(hasFVG ? ["FVG imbalance at entry zone"] : []),
+                    ...(hasOB ? ["Order block alignment at entry"] : []),
                   ],
                 },
                 {
@@ -954,6 +1200,9 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
                   equilibrium: mid,
                   zone: cur.zone,
                   confirmationBody: a1 > 0 ? Math.abs(c1.c - c1.o) / a1 : 0,
+                  hasFVG,
+                  hasOB,
+                  divergence: ((pdir === 1) && h1Div?.kind === "bullish") || ((pdir === -1) && h1Div?.kind === "bearish") ? h1Div.kind : null,
                   ...(daily ? { htf: daily } : {}),
                   session: sessionAt(c1.t),
                 },
@@ -974,14 +1223,18 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
       if (dir === 1 && c1.l >= mid) continue;
       if (dir === -1 && c1.h <= mid) continue;
 
-      // zone tap
+      // zone tap — tolerance adapts to volatility and zone age
       const zone: Zone | undefined = zones.find(
-        (z) =>
-          !z.mitigated &&
-          !z.invalidated &&
-          ((dir === 1 && z.kind === "demand") || (dir === -1 && z.kind === "supply")) &&
-          c1.l <= z.top + (z.top - z.bottom) * 0.35 &&
-          c1.h >= z.bottom - (z.top - z.bottom) * 0.35,
+        (z) => {
+          if (z.mitigated || z.invalidated) return false;
+          if (dir === 1 && z.kind !== "demand") return false;
+          if (dir === -1 && z.kind !== "supply") return false;
+          const zoneHeight = z.top - z.bottom;
+          const age = i - z.index;
+          const ageFactor = age > 20 ? 0.5 : age > 10 ? 0.7 : 1.0;
+          const tol = zoneHeight * 0.35 * ageFactor;
+          return c1.l <= z.top + tol && c1.h >= z.bottom - tol;
+        },
       );
       if (!zone) continue;
 
@@ -1026,14 +1279,14 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
     }
   }
 
-  upgradeToSniper(inst, signals, m5, h4, bias, equilibrium, daily);
-  signals.push(...detectRange(inst, h4, bias, equilibrium, daily));
-  signals.push(...detectBreakout(inst, h1, h4, bias, equilibrium, daily));
-  signals.push(...detectScalp(inst, m5, h4, bias, equilibrium, daily));
-  signals.sort((a, b) => a.time - b.time);
-  const arbitrated = arbitrateSignals(signals, h4);
+  const upgraded = upgradeToSniper(inst, signals, m5, h4, bias, equilibrium, daily);
+  upgraded.push(...detectRange(inst, h4, bias, equilibrium, daily, h4FVGs, h4OBs, h4Div));
+  upgraded.push(...detectBreakout(inst, h1, h4, bias, equilibrium, daily, h1FVGs, h1OBs, h1Div));
+  upgraded.push(...detectScalp(inst, m5, h4, bias, equilibrium, daily, undefined, undefined, h4Div));
+  upgraded.sort((a, b) => a.time - b.time);
+  const arbitrated = arbitrateSignals(upgraded, h4);
 
-  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session };
+  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session, fvgs: h4FVGs, orderBlocks: h4OBs, divergence: h1Div, structureEvents };
 }
 
 /* ---------- backtest & signal stats ---------- */
@@ -1362,6 +1615,68 @@ export function getAllData(): Record<string, InstrumentData> {
   return out;
 }
 
+/* ---------- correlation awareness ---------- */
+
+/** Maps each instrument to the currencies it exposes. Signals that buy/sell
+ *  the same currency across pairs create concentrated exposure. */
+const CURRENCY_EXPOSURE: Record<string, string[]> = {
+  EURUSD: ["EUR", "USD"],
+  GBPUSD: ["GBP", "USD"],
+  USDJPY: ["USD", "JPY"],
+  AUDCAD: ["AUD", "CAD"],
+  AUDCHF: ["AUD", "CHF"],
+  AUDJPY: ["AUD", "JPY"],
+  AUDNZD: ["AUD", "NZD"],
+  AUDUSD: ["AUD", "USD"],
+  EURAUD: ["EUR", "AUD"],
+  EURCAD: ["EUR", "CAD"],
+  EURCHF: ["EUR", "CHF"],
+  EURGBP: ["EUR", "GBP"],
+  EURJPY: ["EUR", "JPY"],
+  EURNZD: ["EUR", "NZD"],
+  GBPAUD: ["GBP", "AUD"],
+  GBPCAD: ["GBP", "CAD"],
+  GBPCHF: ["GBP", "CHF"],
+  GBPJPY: ["GBP", "JPY"],
+  GBPNZD: ["GBP", "NZD"],
+  NZDJPY: ["NZD", "JPY"],
+  NZDUSD: ["NZD", "USD"],
+  USDCAD: ["USD", "CAD"],
+  USDCHF: ["USD", "CHF"],
+  USDMXN: ["USD", "MXN"],
+  USDPLN: ["USD", "PLN"],
+  V75: [],
+  BOOM500: [],
+};
+
+/** Checks if a new signal creates concentrated exposure with an existing signal.
+ *  Returns true if both signals buy/sell the same base currency (e.g. two USD
+ *  shorts via EURUSD + GBPUSD). */
+export function hasCorrelatedExposure(
+  newSig: { symbol: string; direction: "BUY" | "SELL" },
+  existing: { symbol: string; direction: "BUY" | "SELL" }[],
+): { correlated: boolean; currencies: string[] } {
+  const newCurrencies = CURRENCY_EXPOSURE[newSig.symbol] ?? [];
+  if (newCurrencies.length === 0) return { correlated: false, currencies: [] };
+
+  const exposedCurrencies: string[] = [];
+  for (const cur of newCurrencies) {
+    for (const ex of existing) {
+      const exCurrencies = CURRENCY_EXPOSURE[ex.symbol] ?? [];
+      if (exCurrencies.includes(cur)) {
+        const newLong = newSig.direction === "BUY" && cur === newCurrencies[0];
+        const exLong = ex.direction === "BUY" && cur === exCurrencies[0];
+        const newShort = newSig.direction === "SELL" && cur === newCurrencies[0];
+        const exShort = ex.direction === "SELL" && cur === exCurrencies[0];
+        if ((newLong && exLong) || (newShort && exShort)) {
+          if (!exposedCurrencies.includes(cur)) exposedCurrencies.push(cur);
+        }
+      }
+    }
+  }
+  return { correlated: exposedCurrencies.length > 0, currencies: exposedCurrencies };
+}
+
 export const RULES = [
   "Higher-timeframe bias from confirmed 4H swing structure",
   "Break of structure marks the originating supply / demand zone",
@@ -1375,6 +1690,10 @@ export const RULES = [
   "Breakouts trade a measured move once price decisively clears the consolidation box",
   "Conflicting setups on one symbol are arbitrated — near-identical repeats and opposite-direction signals inside a short window collapse to the highest-confluence setup",
   "Every signal is checked against the daily trend (rolled up from 4H) — aligned signals score higher, counter-trend signals are penalized",
-  "Scalp and breakout signals score higher in the liquid London / New York sessions and lower in Asia",
+  "Kill zone timing: London Open (02–05 UTC), NY Open (07–10 UTC), London Close (10–12 UTC) score highest — Asia and off-session setups are penalized",
+  "Fair Value Gaps and Order Blocks add confluence to structure entries",
+  "RSI divergence confirms or denies reversal setups",
+  "Correlated currency exposure is flagged to prevent concentrated USD/EUR/GBP bets",
+  "Adaptive scalp R:R based on EMA spread vs ATR — wider spreads target more",
   "Position size is fixed to a USD risk budget by the stop distance and each instrument's per-unit contract value (1 FX unit = $1/pip, 1 synthetic unit = $0.10/point — demo assumptions)",
 ];

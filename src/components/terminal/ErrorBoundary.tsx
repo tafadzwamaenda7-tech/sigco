@@ -1,6 +1,5 @@
 import { Component, type ReactNode } from "react";
 
-/** Error boundary around a panel so one failing block never blanks the app. */
 export class ErrorBoundary extends Component<
   { children: ReactNode; fallback?: ReactNode; label?: string },
   { error: Error | null }
@@ -20,16 +19,16 @@ export class ErrorBoundary extends Component<
       return (
         this.props.fallback ?? (
           <div className="flex h-full min-h-24 flex-col items-center justify-center gap-1.5 p-4 text-center">
-            <p className="font-mono text-[10px] uppercase tracking-widest text-[var(--bear)]">
+            <p className="font-mono text-[10px] uppercase tracking-widest text-destructive">
               Panel error
             </p>
-            <p className="max-w-64 text-xs text-muted-foreground">
+            <p className="max-w-64 text-xs text-muted-foreground/50">
               {this.state.error.message || "Something went wrong rendering this panel."}
             </p>
             <button
               type="button"
               onClick={() => this.setState({ error: null })}
-              className="mt-1 rounded-md border border-hairline bg-raised px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-foreground transition-colors hover:border-foreground/40"
+              className="mt-1 rounded-lg border border-border bg-surface px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-foreground/60 transition-colors hover:text-foreground/80"
             >
               Retry
             </button>

@@ -63,47 +63,47 @@ export function CommandPalette({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm data-[state=open]:animate-fade-in" />
         <Dialog.Content
           aria-label="Command palette"
-          className="fixed left-1/2 top-[16vh] z-50 w-[min(92vw,540px)] -translate-x-1/2 overflow-hidden rounded-xl border border-hairline bg-popover text-popover-foreground shadow-[var(--shadow-lg-val)] data-[state=open]:animate-rise"
+          className="fixed left-1/2 top-[16vh] z-50 w-[min(92vw,540px)] -translate-x-1/2 overflow-hidden rounded-2xl border border-border bg-card/95 backdrop-blur-xl shadow-2xl data-[state=open]:animate-rise"
         >
           <Command className="flex flex-col" label="Command palette" shouldFilter>
-            <div className="flex items-center gap-2.5 border-b border-hairline px-3">
-              <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <div className="flex items-center gap-2.5 border-b border-border px-3">
+              <Search className="h-4 w-4 shrink-0 text-muted-foreground/40" />
               <Command.Input
                 placeholder="Type a command or symbol…"
-                className="h-11 w-full bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-sm"
+                className="h-11 w-full bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground/30 sm:text-sm"
               />
-              <kbd className="rounded border border-hairline bg-raised px-1.5 py-0.5 font-mono text-[9px] text-foreground/60">
+              <kbd className="rounded-lg border border-border bg-surface px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground/50">
                 ESC
               </kbd>
             </div>
 
             <Command.List className="max-h-[320px] overflow-y-auto overscroll-contain p-1.5">
-              <Command.Empty className="px-3 py-6 text-center text-xs text-muted-foreground">
+              <Command.Empty className="px-3 py-6 text-center text-xs text-muted-foreground/50">
                 No results.
               </Command.Empty>
 
               <Command.Group
                 heading="Instruments"
-                className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-widest [&_[cmdk-group-heading]]:text-muted-foreground"
+                className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-widest [&_[cmdk-group-heading]]:text-muted-foreground/40"
               >
                 {universe.map((inst) => (
                   <Command.Item
                     key={inst.symbol}
                     value={inst.symbol}
                     onSelect={() => run(() => onSelectInstrument(inst.symbol))}
-                    className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12 data-[selected=true]:text-foreground"
+                    className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-foreground/60 data-[selected=true]:bg-primary/10 data-[selected=true]:text-foreground"
                   >
                     <span className="flex items-center gap-2.5">
-                      <span className="font-mono text-[11px] font-semibold text-[var(--tvaccent)]">
+                      <span className="font-mono text-[11px] font-semibold text-primary">
                         {inst.derivSymbol}
                       </span>
-                      <span className="text-muted-foreground">{inst.label}</span>
+                      <span className="text-muted-foreground/50">{inst.label}</span>
                     </span>
                     {active === inst.symbol && (
-                      <span className="font-mono text-[9px] uppercase tracking-wider text-[var(--tvaccent)]">
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-primary">
                         ● active
                       </span>
                     )}
@@ -113,22 +113,22 @@ export function CommandPalette({
 
               <Command.Group
                 heading="Actions"
-                className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-widest [&_[cmdk-group-heading]]:text-muted-foreground"
+                className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-widest [&_[cmdk-group-heading]]:text-muted-foreground/40"
               >
                 <Command.Item
                   value="timeframe-cycle"
                   onSelect={() => run(() => onTimeframe(NEXT_TF[timeframe]))}
-                  className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12"
+                  className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-foreground/60 data-[selected=true]:bg-primary/10"
                 >
                   Switch to {NEXT_TF[timeframe]} timeframe
-                  <span className="font-mono text-[10px] text-muted-foreground">
+                  <span className="font-mono text-[10px] text-muted-foreground/40">
                     {NEXT_TF[timeframe]}
                   </span>
                 </Command.Item>
                 <Command.Item
                   value="toggle-theme"
                   onSelect={() => run(() => onTheme(theme === "light" ? "dark" : "light"))}
-                  className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12"
+                  className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-foreground/60 data-[selected=true]:bg-primary/10"
                 >
                   <span className="flex items-center gap-2">
                     {theme === "light" ? (
@@ -138,39 +138,32 @@ export function CommandPalette({
                     )}
                     Switch to {theme === "light" ? "dark" : "light"} theme
                   </span>
-                  <span className="font-mono text-[10px] text-muted-foreground">T</span>
-                </Command.Item>
-                <Command.Item
-                  value="toggle-emas"
-                  onSelect={() => run(() => onSettingsChange({ showEmas: !settings.showEmas }))}
-                  className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12"
-                >
-                  EMA overlays: {settings.showEmas ? "On" : "Off"}
+                  <span className="font-mono text-[10px] text-muted-foreground/40">T</span>
                 </Command.Item>
                 <Command.Item
                   value="toggle-notifications"
                   onSelect={() =>
                     run(() => onSettingsChange({ notifications: !settings.notifications }))
                   }
-                  className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12"
+                  className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-foreground/60 data-[selected=true]:bg-primary/10"
                 >
                   Notifications: {settings.notifications ? "On" : "Off"}
                 </Command.Item>
                 <Command.Item
                   value="toggle-watchlist"
                   onSelect={() => run(onToggleLeft)}
-                  className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12"
+                  className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-foreground/60 data-[selected=true]:bg-primary/10"
                 >
                   Toggle watchlist
-                  <span className="font-mono text-[10px] text-muted-foreground">W</span>
+                  <span className="font-mono text-[10px] text-muted-foreground/40">W</span>
                 </Command.Item>
                 <Command.Item
                   value="toggle-signals"
                   onSelect={() => run(onToggleRight)}
-                  className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12"
+                  className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-foreground/60 data-[selected=true]:bg-primary/10"
                 >
                   Toggle signals panel
-                  <span className="font-mono text-[10px] text-muted-foreground">P</span>
+                  <span className="font-mono text-[10px] text-muted-foreground/40">P</span>
                 </Command.Item>
                 <Command.Item
                   value="shortcuts"
@@ -178,23 +171,23 @@ export function CommandPalette({
                     onOpenShortcuts();
                     onOpenChange(false);
                   }}
-                  className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs text-foreground data-[selected=true]:bg-[var(--tvaccent)]/12"
+                  className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-foreground/60 data-[selected=true]:bg-primary/10"
                 >
                   Keyboard shortcuts
-                  <span className="font-mono text-[10px] text-muted-foreground">?</span>
+                  <span className="font-mono text-[10px] text-muted-foreground/40">?</span>
                 </Command.Item>
               </Command.Group>
             </Command.List>
 
-            <div className="flex items-center gap-3 border-t border-hairline bg-raised/40 px-3 py-1.5 font-mono text-[9px] text-muted-foreground">
+            <div className="flex items-center gap-3 border-t border-border bg-surface px-3 py-1.5 font-mono text-[9px] text-muted-foreground/40">
               <span>
-                <kbd className="text-foreground/70">↑↓</kbd> navigate
+                <kbd className="text-foreground/50">↑↓</kbd> navigate
               </span>
               <span>
-                <kbd className="text-foreground/70">↵</kbd> select
+                <kbd className="text-foreground/50">↵</kbd> select
               </span>
               <span>
-                <kbd className="text-foreground/70">esc</kbd> close
+                <kbd className="text-foreground/50">esc</kbd> close
               </span>
             </div>
           </Command>

@@ -22,7 +22,12 @@ export function usePersistentState<T>(
   initial: T,
   debounceMs = 250,
 ): [T, (value: T | ((prev: T) => T)) => void] {
-  const [value, setValue] = useState<T>(() => safeRead(key, initial));
+  // SSR-safe: the very first render (server + hydration pass) must produce
+  // identical HTML, so the initializer never touches localStorage — reading it
+  // during the first client render causes "Hydration failed because the server
+  // rendered HTML didn't match the client" whenever a stored value differs from
+  // the SSR default. The persisted value is spliced in right after hydration.
+  const [value, setValue] = useState<T>(initial);
   const initialRef = useRef(initial);
 
   // If the stored value is somehow incompatible (wrong shape), fall back.

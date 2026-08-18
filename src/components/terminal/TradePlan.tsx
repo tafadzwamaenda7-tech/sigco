@@ -2,7 +2,7 @@ import { memo, useState } from "react";
 import type { Instrument, ManageAction, Signal } from "@/lib/signal-engine";
 import { buildManagementPlan, suggestPositionSize } from "@/lib/signal-engine";
 import { fmtPrice, fmtSignalTime } from "@/lib/format";
-import { BEAR, BULL, SignalGradeBadge, Triangle } from "@/components/terminal/primitives";
+import { SignalGradeBadge, Triangle } from "@/components/terminal/primitives";
 
 const MANAGE_TONE: Record<ManageAction, string> = {
   scale: "var(--tvaccent)",
@@ -14,11 +14,6 @@ const MANAGE_TONE: Record<ManageAction, string> = {
 
 const RISK_PRESETS = [25, 50, 100, 250] as const;
 
-/**
- * Preview plan for the most recent signal. Derived from real engine output:
- * given a risk amount, it shows the matching reward at the signal's R:R and
- * the stop distance. No order execution — just the math, clearly labelled.
- */
 function TradePlanInner({
   inst,
   signal,
@@ -31,13 +26,13 @@ function TradePlanInner({
   const [risk, setRisk] = useState(defaultRisk);
   if (!signal)
     return (
-      <section className="overflow-hidden rounded-lg border border-hairline bg-panel">
-        <header className="border-b border-hairline bg-raised/40 px-3 py-2">
+      <section className="overflow-hidden rounded-xl border border-border bg-card">
+        <header className="border-b border-border px-3 py-2">
           <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             Plan · last signal
           </h2>
         </header>
-        <p className="px-3 py-6 text-center text-[11px] leading-relaxed text-muted-foreground">
+        <p className="px-3 py-6 text-center text-[11px] leading-relaxed text-muted-foreground/50">
           No active signal on this instrument yet. When the engine fires one, its
           risk, size, and management plan appear here.
         </p>
@@ -45,7 +40,7 @@ function TradePlanInner({
     );
 
   const buy = signal.direction === "BUY";
-  const tone = buy ? BULL : BEAR;
+  const tone = buy ? "var(--bull)" : "var(--bear)";
   const reward = risk * signal.rr;
   const stopDist = Math.abs(signal.entry - signal.stop);
   const riskW = 100 / (1 + signal.rr);
@@ -58,16 +53,15 @@ function TradePlanInner({
   const fmtR = (r: number) => String(Math.round(r * 10) / 10);
 
   return (
-    <section className="overflow-hidden rounded-lg border border-hairline bg-panel">
-      <header className="flex items-center justify-between border-b border-hairline bg-raised/40 px-3 py-2">
+    <section className="overflow-hidden rounded-xl border border-border bg-card">
+      <header className="flex items-center justify-between border-b border-border px-3 py-2">
         <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           Plan · last signal
         </h2>
         <span
-          className="flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
+          className="flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold"
           style={{
             color: tone,
-            borderColor: `color-mix(in srgb, ${tone} 45%, transparent)`,
             background: `color-mix(in srgb, ${tone} 10%, transparent)`,
           }}
         >
@@ -85,12 +79,12 @@ function TradePlanInner({
         {(
           [
             ["Entry", signal.entry, tone],
-            ["Stop", signal.stop, BEAR],
-            ["Target", signal.target, BULL],
+            ["Stop", signal.stop, "var(--bear)"],
+            ["Target", signal.target, "var(--bull)"],
           ] as const
         ).map(([k, v, color]) => (
           <div key={k}>
-            <div className="text-[9px] uppercase tracking-wider text-muted-foreground">{k}</div>
+            <div className="text-[9px] uppercase tracking-wider text-muted-foreground/40">{k}</div>
             <div
               className="mt-0.5 font-mono text-[11px] font-semibold tabular-nums"
               style={{ color }}
@@ -107,20 +101,20 @@ function TradePlanInner({
           role="img"
           aria-label={`Risk to reward ratio ${signal.rr.toFixed(1)} to 1`}
         >
-          <div className="h-full" style={{ width: `${riskW}%`, background: `${BEAR}66` }} />
-          <div className="h-full" style={{ width: `${rewardW}%`, background: `${BULL}66` }} />
+          <div className="h-full" style={{ width: `${riskW}%`, background: `color-mix(in srgb, var(--bear) 40%, transparent)` }} />
+          <div className="h-full" style={{ width: `${rewardW}%`, background: `color-mix(in srgb, var(--bull) 40%, transparent)` }} />
         </div>
-        <div className="mt-1 flex justify-between font-mono text-[9px] text-muted-foreground">
+        <div className="mt-1 flex justify-between font-mono text-[9px] text-muted-foreground/50">
           <span>RISK {riskW.toFixed(0)}%</span>
           <span>{signal.rr.toFixed(1)}:1</span>
           <span>REWARD {rewardW.toFixed(0)}%</span>
         </div>
       </div>
 
-      <div className="mt-2 space-y-2 border-t border-hairline/60 px-3 py-2.5">
+      <div className="mt-2 space-y-2 border-t border-border px-3 py-2.5">
         <div className="flex items-center justify-between text-[10px] text-muted-foreground">
           <span>Risk</span>
-          <span className="font-mono font-semibold tabular-nums text-foreground">${risk}</span>
+          <span className="font-mono font-semibold tabular-nums text-foreground/70">${risk}</span>
         </div>
         <input
           type="range"
@@ -132,47 +126,47 @@ function TradePlanInner({
           onChange={(e) => setRisk(Number(e.target.value))}
           aria-label="Risk amount"
         />
-        <div className="flex justify-between font-mono text-[9px] text-muted-foreground">
+        <div className="flex justify-between font-mono text-[9px] text-muted-foreground/40">
           <span>$10</span>
           <span>$500</span>
         </div>
-        <div className="mt-1 flex items-center justify-between rounded-md bg-raised px-2.5 py-2">
-          <span className="text-[10px] text-muted-foreground">
+        <div className="mt-1 flex items-center justify-between rounded-lg bg-surface px-2.5 py-2">
+          <span className="text-[10px] text-muted-foreground/60">
             Risk ${risk} at {signal.rr.toFixed(1)}:1
           </span>
           <span className="font-mono text-xs font-bold tabular-nums" style={{ color: tone }}>
             → ${reward.toFixed(inst.digits > 3 ? 0 : 2)}
           </span>
         </div>
-        <div className="flex items-center justify-between font-mono text-[9px] text-muted-foreground">
+        <div className="flex items-center justify-between font-mono text-[9px] text-muted-foreground/50">
           <span>
-            Stop dist <span className="text-foreground">{fmtPrice(stopDist, inst.digits)}</span>
+            Stop dist <span className="text-foreground/60">{fmtPrice(stopDist, inst.digits)}</span>
           </span>
           <span>{fmtSignalTime(signal.time)}</span>
         </div>
       </div>
 
-      <div className="border-t border-hairline/60 px-3 py-2.5">
+      <div className="border-t border-border px-3 py-2.5">
         <h3 className="flex items-center justify-between text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
           <span>Size · risk ${risk}</span>
-          <span className="normal-case tracking-normal" title="Demo contract assumptions — 1 FX unit = $1/pip, 1 synthetic unit = $0.10/point">
+          <span className="normal-case tracking-normal text-muted-foreground/40" title="Demo contract assumptions">
             {perUnitLabel}
           </span>
         </h3>
-        <div className="mt-1.5 space-y-1 font-mono text-[10px] tabular-nums text-muted-foreground">
+        <div className="mt-1.5 space-y-1 font-mono text-[10px] tabular-nums text-muted-foreground/50">
           <div className="flex items-center justify-between">
             <span>Units</span>
-            <span className="font-semibold text-foreground">{fmtUnits(size.units)}</span>
+            <span className="font-semibold text-foreground/70">{fmtUnits(size.units)}</span>
           </div>
           {size.stopPips > 0 && (
             <div className="flex items-center justify-between">
               <span>Stop distance</span>
-              <span className="text-foreground">{size.stopPips.toFixed(1)} pips</span>
+              <span className="text-foreground/60">{size.stopPips.toFixed(1)} pips</span>
             </div>
           )}
           <div className="flex items-center justify-between">
             <span>Max loss</span>
-            <span style={{ color: BEAR }}>-${size.lossUsd.toFixed(2)}</span>
+            <span style={{ color: "var(--bear)" }}>-${size.lossUsd.toFixed(2)}</span>
           </div>
           <div className="flex items-center justify-between">
             <span>Profit @ target</span>
@@ -181,7 +175,7 @@ function TradePlanInner({
         </div>
       </div>
 
-      <div className="border-t border-hairline/60 px-3 py-2.5">
+      <div className="border-t border-border px-3 py-2.5">
         <h3 className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
           Management
         </h3>
@@ -192,7 +186,7 @@ function TradePlanInner({
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
                 style={{ background: MANAGE_TONE[step.action] }}
               />
-              <span className="min-w-0 flex-1 text-[10px] leading-snug text-muted-foreground">
+              <span className="min-w-0 flex-1 text-[10px] leading-snug text-muted-foreground/60">
                 {step.label}
               </span>
               {step.atR != null && step.price != null && (
@@ -215,10 +209,10 @@ function TradePlanInner({
             key={r}
             type="button"
             onClick={() => setRisk(r)}
-            className={`rounded-full border px-2.5 py-1 font-mono text-[10px] font-semibold transition-colors ${
+            className={`rounded-full border px-2.5 py-1 font-mono text-[10px] font-semibold transition-all duration-200 ${
               risk === r
-                ? "border-[var(--tvaccent)] bg-[var(--tvaccent)] text-white"
-                : "border-hairline text-muted-foreground hover:text-foreground"
+                ? "border-primary/40 bg-primary/20 text-primary"
+                : "border-border text-muted-foreground/50 hover:text-foreground/60"
             }`}
           >
             ${r}

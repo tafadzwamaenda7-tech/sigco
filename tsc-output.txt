@@ -1,0 +1,26 @@
+src/components/ui/calendar.tsx(39,45): error TS4111: Property 'root' comes from an index signature, so it must be accessed with ['root'].
+src/components/ui/calendar.tsx(40,82): error TS4111: Property 'months' comes from an index signature, so it must be accessed with ['months'].
+src/components/ui/calendar.tsx(41,67): error TS4111: Property 'month' comes from an index signature, so it must be accessed with ['month'].
+src/components/ui/calendar.tsx(44,29): error TS4111: Property 'nav' comes from an index signature, so it must be accessed with ['nav'].
+src/components/ui/calendar.tsx(49,29): error TS4111: Property 'button_previous' comes from an index signature, so it must be accessed with ['button_previous'].
+src/components/ui/calendar.tsx(54,29): error TS4111: Property 'button_next' comes from an index signature, so it must be accessed with ['button_next'].
+src/components/ui/calendar.tsx(58,29): error TS4111: Property 'month_caption' comes from an index signature, so it must be accessed with ['month_caption'].
+src/components/ui/calendar.tsx(62,29): error TS4111: Property 'dropdowns' comes from an index signature, so it must be accessed with ['dropdowns'].
+src/components/ui/calendar.tsx(66,29): error TS4111: Property 'dropdown_root' comes from an index signature, so it must be accessed with ['dropdown_root'].
+src/components/ui/calendar.tsx(68,81): error TS4111: Property 'dropdown' comes from an index signature, so it must be accessed with ['dropdown'].
+src/components/ui/calendar.tsx(74,29): error TS4111: Property 'caption_label' comes from an index signature, so it must be accessed with ['caption_label'].
+src/components/ui/calendar.tsx(77,48): error TS4111: Property 'weekdays' comes from an index signature, so it must be accessed with ['weekdays'].
+src/components/ui/calendar.tsx(80,29): error TS4111: Property 'weekday' comes from an index signature, so it must be accessed with ['weekday'].
+src/components/ui/calendar.tsx(82,56): error TS4111: Property 'week' comes from an index signature, so it must be accessed with ['week'].
+src/components/ui/calendar.tsx(83,81): error TS4111: Property 'week_number_header' comes from an index signature, so it must be accessed with ['week_number_header'].
+src/components/ui/calendar.tsx(86,29): error TS4111: Property 'week_number' comes from an index signature, so it must be accessed with ['week_number'].
+src/components/ui/calendar.tsx(90,29): error TS4111: Property 'day' comes from an index signature, so it must be accessed with ['day'].
+src/components/ui/calendar.tsx(92,69): error TS4111: Property 'range_start' comes from an index signature, so it must be accessed with ['range_start'].
+src/components/ui/calendar.tsx(93,60): error TS4111: Property 'range_middle' comes from an index signature, so it must be accessed with ['range_middle'].
+src/components/ui/calendar.tsx(94,67): error TS4111: Property 'range_end' comes from an index signature, so it must be accessed with ['range_end'].
+src/components/ui/calendar.tsx(97,29): error TS4111: Property 'today' comes from an index signature, so it must be accessed with ['today'].
+src/components/ui/calendar.tsx(101,29): error TS4111: Property 'outside' comes from an index signature, so it must be accessed with ['outside'].
+src/components/ui/calendar.tsx(103,76): error TS4111: Property 'disabled' comes from an index signature, so it must be accessed with ['disabled'].
+src/components/ui/calendar.tsx(104,51): error TS4111: Property 'hidden' comes from an index signature, so it must be accessed with ['hidden'].
+src/components/ui/calendar.tsx(123,24): error TS7031: Binding element 'children' implicitly has an 'any' type.
+src/components/ui/calendar.tsx(169,27): error TS4111: Property 'day' comes from an index signature, so it must be accessed with ['day'].

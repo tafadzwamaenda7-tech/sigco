@@ -8,19 +8,16 @@ export const ACCENT = "var(--tvaccent)";
 export const AXIS = "var(--chart-axis)";
 export const GRID = "var(--chart-grid)";
 
-/** Label + accent color per signal archetype. Hex (not CSS vars) so the
- *  `${color}55`-style alpha suffixes below stay valid CSS. */
 export const SIGNAL_KIND_META: Record<SignalKind, { label: string; color: string }> = {
-  structure: { label: "STRUCT", color: "#5b8def" },
+  structure: { label: "STRUCT", color: "var(--tvaccent)" },
   sniper: { label: "SNIPER", color: "#f472b6" },
-  range: { label: "RANGE", color: "#fbbf24" },
+  range: { label: "RANGE", color: "var(--liquidity)" },
   breakout: { label: "BO", color: "#22d3ee" },
   scalp: { label: "SCALP", color: "#a78bfa" },
 };
 
-/** Shared badge shell — tiny mono tag with a tinted fill + hairline outline. */
 const badge =
-  "inline-flex items-center rounded border px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider";
+  "inline-flex items-center rounded-lg border px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider";
 
 export function SignalKindBadge({ kind }: { kind: SignalKind }) {
   const meta = SIGNAL_KIND_META[kind];
@@ -29,8 +26,8 @@ export function SignalKindBadge({ kind }: { kind: SignalKind }) {
       className={badge}
       style={{
         color: meta.color,
-        borderColor: `color-mix(in srgb, ${meta.color} 45%, transparent)`,
-        background: `color-mix(in srgb, ${meta.color} 10%, transparent)`,
+        borderColor: `color-mix(in srgb, ${meta.color} 20%, transparent)`,
+        background: `color-mix(in srgb, ${meta.color} 8%, transparent)`,
       }}
     >
       {meta.label}
@@ -38,12 +35,11 @@ export function SignalKindBadge({ kind }: { kind: SignalKind }) {
   );
 }
 
-/** Confluence grade accent per grade tier. */
 export const SIGNAL_GRADE_META: Record<SignalGrade, { color: string; label: string }> = {
-  "A+": { color: "#34d399", label: "A+" },
+  "A+": { color: "var(--bull)", label: "A+" },
   A: { color: "#6ee7b7", label: "A" },
-  B: { color: "#fbbf24", label: "B" },
-  C: { color: "#94a3b8", label: "C" },
+  B: { color: "var(--liquidity)", label: "B" },
+  C: { color: "var(--muted-foreground)", label: "C" },
 };
 
 export function SignalGradeBadge({
@@ -62,8 +58,8 @@ export function SignalGradeBadge({
       className={badge}
       style={{
         color: meta.color,
-        borderColor: `color-mix(in srgb, ${meta.color} 45%, transparent)`,
-        background: `color-mix(in srgb, ${meta.color} 10%, transparent)`,
+        borderColor: `color-mix(in srgb, ${meta.color} 20%, transparent)`,
+        background: `color-mix(in srgb, ${meta.color} 8%, transparent)`,
       }}
     >
       {meta.label}
@@ -72,11 +68,6 @@ export function SignalGradeBadge({
   );
 }
 
-/**
- * One segmented control, used everywhere a pill + sliding segment is needed:
- * the timeframe switch and the drawer tab bar. The sliding thumb is measured
- * from the active button and animates across the rail.
- */
 export function SegmentedControl<T extends string>({
   value,
   onChange,
@@ -96,15 +87,13 @@ export function SegmentedControl<T extends string>({
   const valueRef = useRef(value);
   valueRef.current = value;
 
-  // The thumb is positioned against the rail's padding box (the buttons'
-  // offset parent), so it is measured from the rail's inner border edge.
   const measure = useCallback(() => {
     const el = btnRefs.current.get(valueRef.current);
     const rail = railRef.current;
     if (!el || !rail) return;
     const railRect = rail.getBoundingClientRect();
     const elRect = el.getBoundingClientRect();
-    if (railRect.width === 0 || elRect.width === 0) return; // hidden — re-measure on resize
+    if (railRect.width === 0 || elRect.width === 0) return;
     const borderLeft = parseFloat(getComputedStyle(rail).borderLeftWidth) || 0;
     const next = { left: elRect.left - railRect.left - borderLeft, width: elRect.width };
     setThumb((prev) =>
@@ -112,8 +101,6 @@ export function SegmentedControl<T extends string>({
     );
   }, []);
 
-  // Re-measure on every render so the thumb tracks value/size changes, and
-  // again whenever the rail resizes (fonts load, container shown/hidden, etc.).
   useLayoutEffect(() => {
     measure();
   });
@@ -129,14 +116,14 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       ref={railRef}
-      className={`relative flex items-center gap-0.5 rounded-md border border-hairline bg-panel p-0.5 ${
+      className={`relative flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 ${
         className ?? ""
       }`}
     >
       {thumb && (
         <span
           aria-hidden="true"
-          className="absolute bottom-0.5 top-0.5 rounded-[5px] bg-raised shadow-[inset_0_0_0_1px_var(--hairline)] transition-[left,width] duration-med ease-out"
+          className="absolute bottom-0.5 top-0.5 rounded-md bg-surface2"
           style={{ left: thumb.left, width: thumb.width }}
         />
       )}
@@ -155,7 +142,7 @@ export function SegmentedControl<T extends string>({
               size === "sm"
                 ? "px-1.5 py-2.5 min-h-10 text-[10px] lg:py-1 lg:min-h-0"
                 : "px-1.5 py-2.5 min-h-10 text-[10px] lg:px-1.5 lg:py-1.5 lg:min-h-0"
-            } ${active ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+            } ${active ? "text-foreground" : "text-muted-foreground/60 hover:text-muted-foreground"}`}
           >
             {item}
           </button>
@@ -196,15 +183,15 @@ export function BrandMark() {
 }
 
 export function BiasChip({ bias }: { bias: EngineResult["bias"] }) {
-  const tone = bias === "bullish" ? BULL : bias === "bearish" ? BEAR : "var(--muted-foreground)";
+  const tone = bias === "bullish" ? "var(--bull)" : bias === "bearish" ? "var(--bear)" : "var(--muted-foreground)";
   const label = bias === "bullish" ? "Bullish" : bias === "bearish" ? "Bearish" : "Range";
   return (
     <span
       className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
       style={{
-        borderColor: `color-mix(in srgb, ${tone} 45%, transparent)`,
+        borderColor: `color-mix(in srgb, ${tone} 20%, transparent)`,
         color: tone,
-        background: `color-mix(in srgb, ${tone} 10%, transparent)`,
+        background: `color-mix(in srgb, ${tone} 8%, transparent)`,
       }}
     >
       {bias !== "range" && (

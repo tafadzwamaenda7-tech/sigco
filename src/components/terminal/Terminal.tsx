@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { INSTRUMENTS, type EngineResult } from "@/lib/signal-engine";
 import { useLiveInstruments, type LiveInstrumentData } from "@/lib/live-data";
 import { useTerminalSettings, useFavorites, type TerminalSettings } from "@/lib/terminal-settings";
@@ -9,10 +9,106 @@ import { ChartToolbar } from "@/components/terminal/ChartToolbar";
 import { MobileInstrumentBar } from "@/components/terminal/MobileInstrumentBar";
 import CandlestickChart, { type Timeframe } from "@/components/terminal/CandlestickChart";
 import { PanelsDrawer } from "@/components/terminal/PanelsDrawer";
+import { SignalStrip } from "@/components/terminal/SignalStrip";
+import { SignalPanel } from "@/components/terminal/SignalPanel";
 import { CommandPalette } from "@/components/terminal/CommandPalette";
 import { KeyboardHelp } from "@/components/terminal/KeyboardHelp";
 import { StatusBar } from "@/components/terminal/StatusBar";
-import { BEAR, Triangle } from "@/components/terminal/primitives";
+import { Triangle } from "@/components/terminal/primitives";
+
+type TerminalCtx = {
+  active: string;
+  selectInstrument: (symbol: string) => void;
+  theme: "light" | "dark";
+  status: "connecting" | "live" | "sim";
+  universe: import("@/lib/signal-engine").Instrument[];
+  data: Record<string, LiveInstrumentData>;
+};
+
+const TerminalContext = createContext<TerminalCtx | null>(null);
+
+export function useTerminalContext() {
+  return useContext(TerminalContext);
+}
+
+function useDesktop() {
+  const [desktop, setDesktop] = useState(true);
+  useLayoutEffect(() => {
+    const mql = window.matchMedia("(min-width: 1024px)");
+    const onChange = () => setDesktop(window.innerWidth >= 1024);
+    setDesktop(window.innerWidth >= 1024);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return desktop;
+}
+
+function useKeyboardShortcuts({
+  selectInstrument,
+  updateSettings,
+  theme,
+  setCommandOpen,
+  setShortcutsOpen,
+  setLeftOpen,
+  setRightOpen,
+  searchRef,
+}: {
+  selectInstrument: (symbol: string) => void;
+  updateSettings: (patch: Partial<TerminalSettings>) => void;
+  theme: "light" | "dark";
+  setCommandOpen: (v: boolean) => void;
+  setShortcutsOpen: (v: boolean) => void;
+  setLeftOpen: (fn: (o: boolean) => boolean) => void;
+  setRightOpen: (fn: (o: boolean) => boolean) => void;
+  searchRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const target = e.target as HTMLElement;
+      const inField =
+        target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen(true);
+        return;
+      }
+
+      if (inField) {
+        if (e.key === "Escape") target.blur();
+        return;
+      }
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+      } else if (e.key === "/") {
+        e.preventDefault();
+        setLeftOpen(() => true);
+        requestAnimationFrame(() => searchRef.current?.focus());
+      } else if (e.key === "t" || e.key === "T") {
+        updateSettings({ theme: theme === "light" ? "dark" : "light" });
+      } else if (e.key === "p" || e.key === "P") {
+        setRightOpen((o) => !o);
+      } else if (e.key === "w" || e.key === "W") {
+        setLeftOpen((o) => !o);
+      } else if (/^[1-5]$/.test(e.key)) {
+        const inst = INSTRUMENTS[Number(e.key) - 1];
+        if (inst) selectInstrument(inst.symbol);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectInstrument, updateSettings, theme, setCommandOpen, setShortcutsOpen, setLeftOpen, setRightOpen, searchRef]);
+}
+
+const SERIES_MAP: Record<Timeframe, (d: LiveInstrumentData) => import("@/lib/signal-engine").Candle[]> = {
+  "1H": (d) => d.h1,
+  "5M": (d) => (d.m5.length > 0 ? d.m5 : d.h1),
+  "1M": (d) => (d.m1.length > 0 ? d.m1 : d.h1),
+  "15M": (d) => (d.m15.length > 0 ? d.m15 : d.h1),
+  "1D": (d) => (d.d1.length > 0 ? d.d1 : d.h4),
+  "4H": (d) => d.h4,
+};
 
 const EMPTY_RESULT: EngineResult = {
   bias: "range",
@@ -22,9 +118,12 @@ const EMPTY_RESULT: EngineResult = {
   liquidity: [],
   daily: null,
   session: "asia",
+  fvgs: [],
+  orderBlocks: [],
+  divergence: null,
+  structureEvents: [],
 };
 
-/** Placeholder instrument view while its live history is still loading. */
 function makePending(inst: (typeof INSTRUMENTS)[number]): LiveInstrumentData {
   return {
     inst,
@@ -45,19 +144,16 @@ function makePending(inst: (typeof INSTRUMENTS)[number]): LiveInstrumentData {
 
 function ErrorBanner({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <div className="flex items-start gap-3 border-b border-hairline bg-panel px-4 py-2">
-      <span
-        className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
-        style={{ background: `color-mix(in srgb, ${BEAR} 10%, transparent)` }}
-      >
-        <Triangle dir="down" color="var(--bear)" size={7} />
+    <div className="flex items-start gap-3 border-b border-destructive/20 bg-destructive/5 px-4 py-2.5">
+      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive/10">
+        <Triangle dir="down" color="var(--destructive)" size={7} />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-foreground">
+        <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-destructive">
           Feed unavailable
         </p>
         <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{error}</p>
-        <p className="mt-0.5 text-[10px] text-muted-foreground/80">
+        <p className="mt-0.5 text-[10px] text-muted-foreground/60">
           Simulated candles shown while offline. Confirm the browser can reach wss://api.derivws.com
           — corporate proxies, VPNs and strict firewalls can block it — then retry.
         </p>
@@ -65,7 +161,7 @@ function ErrorBanner({ error, onRetry }: { error: string; onRetry: () => void })
       <button
         type="button"
         onClick={onRetry}
-        className="shrink-0 rounded-md border border-hairline bg-raised px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-foreground transition-colors hover:border-foreground/40"
+        className="shrink-0 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-destructive transition-colors hover:bg-destructive/20"
       >
         Retry
       </button>
@@ -74,20 +170,21 @@ function ErrorBanner({ error, onRetry }: { error: string; onRetry: () => void })
 }
 
 export function Terminal() {
-  const { data, universe, status, hasToken, saveToken, error, retry, ensureStreamed } =
+  const { data, universe, status, error, retry, ensureStreamed } =
     useLiveInstruments();
   const [settings, setSettings] = useTerminalSettings();
   const { favorites, toggleFavorite } = useFavorites();
   const [active, setActive] = useState(INSTRUMENTS[0]!.symbol);
   const [timeframe, setTimeframe] = useState<Timeframe>(settings.defaultTimeframe);
-  const [tokenDraft, setTokenDraft] = useState("");
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const isDesktop = useDesktop();
 
-  const { theme, notifications, showEmas, defaultRisk } = settings;
+  const { theme, notifications, defaultRisk } = settings;
 
   const updateSettings = useCallback(
     (patch: Partial<TerminalSettings>) => setSettings((prev) => ({ ...prev, ...patch })),
@@ -101,7 +198,6 @@ export function Terminal() {
 
   useSignalToasts(data, notifications);
 
-  /** Selects an instrument and kicks off its live stream if it hasn't started yet. */
   const selectInstrument = useCallback(
     (symbol: string) => {
       ensureStreamed(symbol);
@@ -110,76 +206,28 @@ export function Terminal() {
     [ensureStreamed],
   );
 
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      const target = e.target as HTMLElement;
-      const inField =
-        target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
-
-      // Global: ⌘K / Ctrl+K opens the palette from anywhere.
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCommandOpen(true);
-        return;
-      }
-
-      if (inField) {
-        if (e.key === "Escape") target.blur();
-        return;
-      }
-      if (e.key === "?") {
-        e.preventDefault();
-        setShortcutsOpen(true);
-      } else if (e.key === "/") {
-        e.preventDefault();
-        setLeftOpen(true);
-        // Watchlist needs a frame to mount before the input can take focus.
-        requestAnimationFrame(() => searchRef.current?.focus());
-      } else if (e.key === "t" || e.key === "T") {
-        updateSettings({ theme: theme === "light" ? "dark" : "light" });
-      } else if (e.key === "p" || e.key === "P") {
-        setRightOpen((o) => !o);
-      } else if (e.key === "w" || e.key === "W") {
-        setLeftOpen((o) => !o);
-      } else if (/^[1-5]$/.test(e.key)) {
-        const inst = INSTRUMENTS[Number(e.key) - 1];
-        if (inst) selectInstrument(inst.symbol);
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selectInstrument, updateSettings, theme]);
+  useKeyboardShortcuts({
+    selectInstrument,
+    updateSettings,
+    theme,
+    setCommandOpen,
+    setShortcutsOpen,
+    setLeftOpen,
+    setRightOpen,
+    searchRef,
+  });
 
   const activeInst = universe.find((i) => i.symbol === active) ?? INSTRUMENTS[0]!;
   const current = data[active] ?? makePending(activeInst);
-  const { inst, h1, h4, m5, m1, m15, d1, result, quote, bid, ask } = current;
+  const { inst, result, quote, bid, ask } = current;
   const liveCount = Object.values(data).filter((d) => d.feed === "live").length;
-  // New view-only timeframes fall back to a populated series (h1 / h4) when
-  // their live history hasn't arrived yet (sim mode / still streaming), so the
-  // chart never goes empty.
-  const series =
-    timeframe === "1H"
-      ? h1
-      : timeframe === "5M"
-        ? m5.length > 0
-          ? m5
-          : h1
-        : timeframe === "1M"
-          ? m1.length > 0
-            ? m1
-            : h1
-          : timeframe === "15M"
-            ? m15.length > 0
-              ? m15
-              : h1
-            : timeframe === "1D"
-              ? d1.length > 0
-                ? d1
-                : h4
-              : h4;
+  const series = SERIES_MAP[timeframe](current);
   const latestSignal = result.signals[result.signals.length - 1] ?? null;
 
+  const ctxValue: TerminalCtx = { active, selectInstrument, theme, status, universe, data };
+
   return (
+    <TerminalContext.Provider value={ctxValue}>
     <div className="flex h-dvh flex-col bg-background text-foreground">
       <TopBar
         status={status}
@@ -196,69 +244,65 @@ export function Terminal() {
 
       {error && <ErrorBanner error={error} onRetry={retry} />}
 
-      {/* Desktop: chart-first. Side drawers push in from the edges when toggled. */}
-      <div className="hidden min-h-0 flex-1 lg:flex">
-        {leftOpen && (
-          <div className="w-72 shrink-0 border-r border-hairline bg-panel">
-            <Watchlist
-              universe={universe}
-              data={data}
-              active={active}
-              favorites={favorites}
-              onToggleFavorite={toggleFavorite}
-              onSelect={selectInstrument}
-              searchRef={searchRef}
-            />
-          </div>
-        )}
+      {isDesktop ? (
+        <div className="min-h-0 flex-1 lg:flex">
+          {leftOpen && (
+            <div className="w-72 shrink-0 border-r border-border bg-panel">
+              <Watchlist
+                universe={universe}
+                data={data}
+                active={active}
+                favorites={favorites}
+                onToggleFavorite={toggleFavorite}
+                onSelect={selectInstrument}
+                searchRef={searchRef}
+              />
+            </div>
+          )}
 
-        <main className="flex min-h-0 flex-1 flex-col">
-          <ChartToolbar
-            inst={inst}
-            data={current}
-            quote={quote}
-            bid={bid}
-            ask={ask}
-            timeframe={timeframe}
-            onTimeframe={setTimeframe}
-          />
-          <div className="min-h-0 flex-1 bg-background p-2 lg:p-3">
-            <CandlestickChart
-              candles={series}
-              result={result}
+          <main className="flex min-h-0 flex-1 flex-col">
+            <ChartToolbar
               inst={inst}
-              livePrice={quote}
+              data={current}
+              quote={quote}
+              bid={bid}
+              ask={ask}
               timeframe={timeframe}
-              showEmas={showEmas}
+              onTimeframe={setTimeframe}
             />
-          </div>
-        </main>
+            <div className="min-h-0 flex-1 p-2 lg:p-3">
+              <CandlestickChart
+                candles={series}
+                result={result}
+                inst={inst}
+                livePrice={quote}
+                timeframe={timeframe}
+              />
+            </div>
+          </main>
 
-        {rightOpen && (
-          <div className="w-80 shrink-0 border-l border-hairline bg-panel2">
-            <PanelsDrawer
-              inst={inst}
-              signal={latestSignal}
-              result={result}
-              data={data}
-              defaultRisk={defaultRisk}
-              onSelect={selectInstrument}
-              className="h-full"
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Mobile / narrow: chart fills the whole width; the signal drawer is a
-          floating bottom sheet over the chart. */}
-      <div className="relative flex min-h-0 flex-1 flex-col lg:hidden">
-        <WatchlistStrip
-          universe={universe}
-          data={data}
-          active={active}
-          onSelect={selectInstrument}
-        />
-        <main className="flex min-h-0 flex-1 flex-col">
+          {rightOpen && (
+            <div className="w-80 shrink-0 border-l border-border bg-panel">
+              <PanelsDrawer
+                inst={inst}
+                signal={latestSignal}
+                result={result}
+                data={data}
+                defaultRisk={defaultRisk}
+                onSelect={selectInstrument}
+                className="h-full"
+              />
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <WatchlistStrip
+            universe={universe}
+            data={data}
+            active={active}
+            onSelect={selectInstrument}
+          />
           <MobileInstrumentBar
             inst={inst}
             data={current}
@@ -266,28 +310,34 @@ export function Terminal() {
             timeframe={timeframe}
             onTimeframe={setTimeframe}
           />
-          <div className="relative min-h-0 flex-1 bg-background p-2">
+          <div className="min-h-0 flex-1 p-2">
             <CandlestickChart
               candles={series}
               result={result}
               inst={inst}
               livePrice={quote}
               timeframe={timeframe}
-              showEmas={showEmas}
-            />
-            <PanelsDrawer
-              inst={inst}
-              signal={latestSignal}
-              result={result}
-              data={data}
-              defaultRisk={defaultRisk}
-              onSelect={selectInstrument}
-              sheet
-              className="absolute inset-x-0 bottom-0 z-20 max-h-[92%] overflow-hidden rounded-t-xl border-t border-hairline bg-panel shadow-[0_-10px_30px_oklch(0_0_0/12%)]"
             />
           </div>
-        </main>
-      </div>
+          <SignalStrip
+            signal={latestSignal}
+            inst={inst}
+            result={result}
+            onTap={() => setPanelOpen(true)}
+          />
+        </div>
+      )}
+
+      <SignalPanel
+        open={panelOpen}
+        onClose={() => setPanelOpen(false)}
+        inst={inst}
+        signal={latestSignal}
+        result={result}
+        data={data}
+        defaultRisk={defaultRisk}
+        onSelect={selectInstrument}
+      />
 
       <StatusBar
         status={status}
@@ -295,10 +345,6 @@ export function Terminal() {
         total={universe.length}
         error={error}
         retry={retry}
-        hasToken={hasToken}
-        tokenDraft={tokenDraft}
-        setTokenDraft={setTokenDraft}
-        saveToken={saveToken}
       />
 
       <CommandPalette
@@ -320,5 +366,6 @@ export function Terminal() {
 
       <KeyboardHelp open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </div>
+    </TerminalContext.Provider>
   );
 }

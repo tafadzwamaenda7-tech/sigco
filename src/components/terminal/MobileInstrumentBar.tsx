@@ -3,7 +3,7 @@ import type { Instrument } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
 import { changeSince, fmtPrice } from "@/lib/format";
 import type { Timeframe } from "@/components/terminal/CandlestickChart";
-import { BEAR, BULL, BiasChip, SegmentedControl } from "@/components/terminal/primitives";
+import { BiasChip, SegmentedControl } from "@/components/terminal/primitives";
 
 const TIMEFRAMES = ["1M", "5M", "15M", "1H", "4H", "1D"] as const;
 
@@ -21,17 +21,17 @@ function MobileInstrumentBarInner({
   onTimeframe: (tf: Timeframe) => void;
 }) {
   const change = changeSince(quote, data.h1);
-  const changeTone = change > 0 ? BULL : change < 0 ? BEAR : "var(--muted-foreground)";
+  const changeTone = change > 0 ? "var(--bull)" : change < 0 ? "var(--bear)" : "var(--muted-foreground)";
   const zonesActive = data.result.zones.filter((z) => !z.mitigated && !z.invalidated).length;
 
   return (
-    <div className="shrink-0 border-b border-hairline bg-panel px-3 pb-1.5 pt-2 sm:px-4 lg:hidden">
+    <div className="shrink-0 border-b border-border bg-panel px-3 pb-1.5 pt-2 sm:px-4 lg:hidden">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="font-mono text-[13px] font-bold tracking-tight text-foreground">
             {inst.derivSymbol}
           </span>
-          <span className="min-w-0 truncate text-xs text-muted-foreground">{inst.label}</span>
+          <span className="min-w-0 truncate text-xs text-muted-foreground/50">{inst.label}</span>
           <BiasChip bias={data.result.bias} />
         </div>
         <div className="flex shrink-0 items-baseline gap-1.5">
@@ -55,12 +55,12 @@ function MobileInstrumentBarInner({
           size="sm"
           className="min-w-0"
         />
-        <div className="flex shrink-0 items-center gap-3 font-mono text-[10px] text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-3 font-mono text-[10px] text-muted-foreground/50">
           <span>
-            ZONES <span className="text-foreground">{zonesActive}</span>
+            ZONES <span className="text-foreground/60">{zonesActive}</span>
           </span>
           <span>
-            SIGNALS <span className="text-foreground">{data.result.signals.length}</span>
+            SIGNALS <span className="text-foreground/60">{data.result.signals.length}</span>
           </span>
         </div>
       </div>

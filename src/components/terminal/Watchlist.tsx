@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useCallback, useMemo, useRef, useState } from "react";
 import { Search, Star } from "lucide-react";
 import { type Instrument } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
@@ -32,10 +32,10 @@ function RowItem({
   const price = row.d?.quote ?? 0;
   const toneClass =
     row.tone === "up"
-      ? "text-[var(--bull)]"
+      ? "text-bull"
       : row.tone === "down"
-        ? "text-[var(--bear)]"
-        : "text-foreground";
+        ? "text-bear"
+        : "text-muted-foreground";
 
   return (
     <div
@@ -49,10 +49,10 @@ function RowItem({
           onSelect(row.symbol);
         }
       }}
-      className={`group flex min-h-[44px] w-full min-w-[240px] shrink-0 cursor-pointer items-center justify-between gap-3 border-l-2 px-3 py-1.5 text-left transition-colors lg:min-w-0 ${
+      className={`group flex min-h-[44px] w-full min-w-[240px] shrink-0 cursor-pointer items-center justify-between gap-3 border-l-2 px-3 py-2.5 text-left transition-all duration-200 lg:min-w-0 ${
         active
-          ? "border-l-[var(--tvaccent)] bg-[color-mix(in_srgb,var(--tvaccent)_6%,transparent)]"
-          : "border-l-transparent hover:bg-raised/60"
+          ? "border-l-primary bg-primary/[0.06]"
+          : "border-l-transparent hover:bg-surface"
       }`}
       aria-pressed={active}
     >
@@ -65,8 +65,8 @@ function RowItem({
           }}
           className={`shrink-0 rounded-sm p-0.5 transition-colors ${
             pinned
-              ? "text-[var(--tvaccent)]"
-              : "text-muted-foreground/0 group-hover:text-muted-foreground/70 hover:text-[var(--tvaccent)]"
+              ? "text-primary"
+              : "text-transparent group-hover:text-muted-foreground/30 hover:!text-primary"
           }`}
           aria-label={pinned ? `Unpin ${row.label}` : `Pin ${row.label}`}
           aria-pressed={pinned}
@@ -75,12 +75,12 @@ function RowItem({
           <Star className="h-3 w-3" fill={pinned ? "currentColor" : "none"} />
         </button>
         <span className="flex min-w-0 flex-col">
-          <span className="truncate text-[11px] font-medium leading-tight text-foreground">
+          <span className="truncate text-[11px] font-medium leading-tight text-foreground/80">
             {row.label}
           </span>
-          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/80">
+          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground/40">
             {row.derivSymbol}
-            {live && <span className="text-[var(--tvaccent)]">●</span>}
+            {live && <span className="text-primary">●</span>}
           </span>
         </span>
       </span>
@@ -96,15 +96,15 @@ function RowItem({
           >
             {price > 0 ? fmtPrice(price, row.digits) : "—"}
           </span>
-          <span className="mt-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+          <span className="mt-0.5 font-mono text-[10px] tabular-nums text-muted-foreground/40">
             {row.change !== 0 ? (
               <>
                 <span
                   className={
                     row.tone === "up"
-                      ? "text-[var(--bull)]"
+                      ? "text-bull"
                       : row.tone === "down"
-                        ? "text-[var(--bear)]"
+                        ? "text-bear"
                         : ""
                   }
                 >
@@ -122,7 +122,7 @@ function RowItem({
           </span>
         </span>
       ) : (
-        <span className="shrink-0 font-mono text-[10px] text-muted-foreground/50">·</span>
+        <span className="shrink-0 font-mono text-[10px] text-muted-foreground/30">·</span>
       )}
     </div>
   );
@@ -174,6 +174,11 @@ export function Watchlist({
   const deferred = useDeferredValue(filter.trim().toLowerCase());
   const refs = useRef(new Map<string, HTMLElement>());
 
+  const register = useCallback((symbol: string, el: HTMLElement | null) => {
+    if (el) refs.current.set(symbol, el);
+    else refs.current.delete(symbol);
+  }, []);
+
   const groups = useMemo(() => {
     const rows = buildRows(universe, data, 36);
     const visible = deferred
@@ -193,11 +198,6 @@ export function Watchlist({
       { category: "SYN", items: syn },
     ].filter((g) => g.items.length > 0);
   }, [universe, data, deferred, favorites]);
-
-  function register(symbol: string, el: HTMLElement | null) {
-    if (el) refs.current.set(symbol, el);
-    else refs.current.delete(symbol);
-  }
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
@@ -219,16 +219,19 @@ export function Watchlist({
 
   return (
     <aside className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center justify-between border-b border-hairline px-3 py-1.5">
-        <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
+      {/* Header */}
+      <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
+        <span className="font-mono text-[9px] font-semibold uppercase tracking-[0.15em] text-muted-foreground">
           Markets
         </span>
-        <span className="font-mono text-[10px] tabular-nums text-muted-foreground/70">
+        <span className="font-mono text-[10px] tabular-nums text-muted-foreground/50">
           {universe.length}
         </span>
       </div>
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-2">
-        <Search className="h-3.5 w-3.5 text-muted-foreground" />
+
+      {/* Search */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+        <Search className="h-3.5 w-3.5 text-muted-foreground/50" />
         <input
           ref={searchRef}
           value={filter}
@@ -237,16 +240,16 @@ export function Watchlist({
             setFocusIdx(-1);
           }}
           onKeyDown={handleKeyDown}
-          placeholder="Filter symbols…"
+          placeholder="Filter..."
           spellCheck={false}
-          className="h-full w-full bg-transparent font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+          className="h-full w-full bg-transparent font-mono text-[11px] text-foreground/70 placeholder:text-muted-foreground/30 focus:outline-none"
           aria-label="Filter symbols"
         />
         {filter && (
           <button
             type="button"
             onClick={() => setFilter("")}
-            className="font-mono text-[10px] uppercase text-muted-foreground hover:text-foreground"
+            className="font-mono text-[10px] text-muted-foreground/40 hover:text-foreground/60"
             aria-label="Clear filter"
           >
             Esc
@@ -254,16 +257,17 @@ export function Watchlist({
         )}
       </div>
 
+      {/* List */}
       <div className="min-h-0 flex-1 overflow-x-auto lg:overflow-y-auto">
         {groups.map((group) => (
           <div key={group.category}>
-            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-hairline bg-panel px-3 py-1.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground/80">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/50 bg-panel/90 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground/50 backdrop-blur-sm">
               <span>
                 {group.category === "PINNED"
                   ? "★ Pinned"
                   : group.category === "FX"
                     ? "Forex"
-                    : "Synthetic indices"}
+                    : "Synthetics"}
               </span>
               <span>{group.items.length}</span>
             </div>
@@ -283,10 +287,10 @@ export function Watchlist({
           </div>
         ))}
         {groups.length === 0 && (
-          <div className="flex flex-col items-center gap-1 px-3 py-8 text-center">
-            <Search className="h-5 w-5 text-muted-foreground/40" />
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              No symbols match <span className="font-mono">"{filter}"</span>.
+          <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
+            <Search className="h-5 w-5 text-muted-foreground/30" />
+            <p className="text-[11px] leading-relaxed text-muted-foreground/50">
+              No matches for <span className="font-mono">"{filter}"</span>
             </p>
           </div>
         )}
@@ -295,10 +299,6 @@ export function Watchlist({
   );
 }
 
-/**
- * TradingView-style horizontal symbol strip for narrow screens: one compact
- * swipeable row so the chart keeps the majority of the viewport.
- */
 export function WatchlistStrip({
   universe,
   data,
@@ -312,7 +312,7 @@ export function WatchlistStrip({
 }) {
   return (
     <nav
-      className="no-scrollbar flex shrink-0 snap-x items-center gap-1.5 overflow-x-auto border-b border-hairline bg-panel px-2 py-2"
+      className="no-scrollbar flex shrink-0 snap-x items-center gap-1.5 overflow-x-auto border-b border-border bg-panel px-2 py-1.5"
       aria-label="Instruments"
     >
       {universe.map((inst) => {
@@ -323,26 +323,18 @@ export function WatchlistStrip({
             key={inst.symbol}
             type="button"
             onClick={() => onSelect(inst.symbol)}
-            className={`flex h-10 shrink-0 snap-start items-baseline gap-1.5 rounded-md border px-2.5 transition-colors ${
+            className={`flex h-8 shrink-0 snap-start items-baseline gap-1.5 rounded-lg border px-2.5 transition-all duration-200 ${
               isActive
-                ? "border-[var(--tvaccent)]/50 bg-[color-mix(in_srgb,var(--tvaccent)_12%,transparent)]"
-                : "border-hairline bg-background/60"
+                ? "border-primary/40 bg-primary/10 text-primary"
+                : "border-border bg-surface text-muted-foreground hover:text-foreground/70"
             }`}
             aria-pressed={isActive}
           >
-            <span
-              className={`font-mono text-[11px] font-semibold ${
-                isActive ? "text-[var(--tvaccent)]" : "text-foreground"
-              }`}
-            >
+            <span className="font-mono text-[10px] font-semibold">
               {inst.derivSymbol}
             </span>
             {price > 0 && (
-              <span
-                className={`font-mono text-[10px] tabular-nums ${
-                  isActive ? "text-foreground" : "text-muted-foreground"
-                }`}
-              >
+              <span className="font-mono text-[9px] tabular-nums opacity-60">
                 {fmtPrice(price, inst.digits)}
               </span>
             )}

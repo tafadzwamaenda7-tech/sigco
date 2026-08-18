@@ -118,29 +118,34 @@ function toCandles(rows: DerivCandle[]): Candle[] {
   return out;
 }
 
-/** Streams a tick into the rolling buffer, rolling to a new bar at timeframe boundaries. */
+/** Streams a tick into the rolling buffer, rolling to a new bar at timeframe boundaries.
+ *  Returns a NEW array (never mutates the input) so React state stays referentially
+ *  stable between renders. */
 function pushOrUpdate(
   bars: Candle[],
   epochSec: number,
   quote: number,
   barMs: number,
   maxLen: number,
-): void {
+): Candle[] {
   const boundaryMs = Math.floor(epochSec / (barMs / 1000)) * barMs;
   const last = bars[bars.length - 1];
   if (!last) {
-    bars.push({ t: boundaryMs, o: quote, h: quote, l: quote, c: quote });
-    return;
+    return [{ t: boundaryMs, o: quote, h: quote, l: quote, c: quote }];
   }
   if (boundaryMs > last.t) {
-    bars.push({ t: boundaryMs, o: quote, h: quote, l: quote, c: quote });
-    if (bars.length > maxLen) bars.splice(0, bars.length - maxLen);
-  } else if (boundaryMs === last.t) {
-    if (quote > last.h) last.h = quote;
-    if (quote < last.l) last.l = quote;
-    last.c = quote;
+    const next = [...bars, { t: boundaryMs, o: quote, h: quote, l: quote, c: quote }];
+    return next.length > maxLen ? next.slice(next.length - maxLen) : next;
   }
-  // boundaryMs < last.t -> stale/out-of-order tick, ignore
+  if (boundaryMs === last.t) {
+    const next = [...bars];
+    const updated = next[next.length - 1]!;
+    if (quote > updated.h) updated.h = quote;
+    if (quote < updated.l) updated.l = quote;
+    updated.c = quote;
+    return next;
+  }
+  return bars;
 }
 
 /**
@@ -215,6 +220,22 @@ function buildInstrumentData(
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A history request failed because the symbol genuinely has no candles (new,
+ *  delisted or non-traded instruments, granularities the street doesn't serve).
+ *  This is informational — not a real feed problem — so it must not be logged
+ *  as a warning or treated as a connection failure. */
+function isNoDataError(reason: unknown): boolean {
+  const msg = (reason instanceof Error ? reason.message : String(reason)).toLowerCase();
+  return (
+    msg.includes("no candles") ||
+    msg.includes("unrecognised request") ||
+    msg.includes("unrecognized request") ||
+    msg.includes("no data") ||
+    msg.includes("symbol not found") ||
+    msg.includes("invalid symbol")
+  );
+}
+
 /** Runs `fn` over `items` with at most `limit` concurrent promises, starting a
  *  new request at most every `intervalMs` globally. Keeps the Deriv public app
  *  id comfortably under its request rate limit when a large universe loads. */
@@ -243,7 +264,11 @@ export function useLiveInstruments() {
   const [data, setData] = useState<Record<string, LiveInstrumentData>>(() => buildSimData());
   const [universe, setUniverse] = useState<Instrument[]>(INSTRUMENTS);
   const [status, setStatus] = useState<LiveStatus>("sim");
-  const [token, setToken] = useState<string>(() => readToken());
+  // Deliberately NOT initialised from localStorage: reading it during the first
+  // render breaks SSR hydration whenever a token is stored. The stored token is
+  // loaded right after hydration (below) and fed to authorize inside the
+  // connection effect, which re-runs on `token` change just like before.
+  const [token, setToken] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -275,6 +300,8 @@ export function useLiveInstruments() {
     streamHandlerRef.current(appSymbol);
   }, []);
 
+  const prevTokenRef = useRef(token);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
 
@@ -282,6 +309,9 @@ export function useLiveInstruments() {
     let rescan: ReturnType<typeof setInterval> | null = null;
     let wsConnected = false;
     const unsubs = new Map<string, () => void>();
+    // Instruments that returned no candle history this session — silently
+    // skipped from streaming instead of failing loudly on every retry.
+    const noData = new Set<string>();
     // Tracks the lastTick each symbol was built from so the engine only
     // re-runs when new data actually arrived.
     const lastBuiltTick = new Map<string, number>();
@@ -307,7 +337,13 @@ export function useLiveInstruments() {
     function refreshSymbol(symbol: string): void {
       const inst = universeRef.current.find((i) => i.symbol === symbol);
       const buffer = buffersRef.current.get(symbol);
-      if (!inst || !buffer || buffer.h4.length < 24 || buffer.h1.length < 96 || buffer.m5.length < 40)
+      if (
+        !inst ||
+        !buffer ||
+        buffer.h4.length < 24 ||
+        buffer.h1.length < 96 ||
+        buffer.m5.length < 40
+      )
         return;
       // Nothing new since the last build — skip the engine entirely and keep
       // the existing data reference stable so memoized consumers don't re-render.
@@ -335,12 +371,12 @@ export function useLiveInstruments() {
     function pushTick(symbol: string, tick: DerivTick): void {
       const buffer = buffersRef.current.get(symbol);
       if (!buffer) return;
-      pushOrUpdate(buffer.m5, tick.epoch, tick.quote, M5_MS, M5_COUNT);
-      pushOrUpdate(buffer.m1, tick.epoch, tick.quote, M1_MS, M1_COUNT);
-      pushOrUpdate(buffer.m15, tick.epoch, tick.quote, M15_MS, M15_COUNT);
-      pushOrUpdate(buffer.h1, tick.epoch, tick.quote, H1_MS, H1_COUNT);
-      pushOrUpdate(buffer.h4, tick.epoch, tick.quote, H4_MS, H4_COUNT);
-      pushOrUpdate(buffer.d1, tick.epoch, tick.quote, D1_MS, D1_COUNT);
+      buffer.m5 = pushOrUpdate(buffer.m5, tick.epoch, tick.quote, M5_MS, M5_COUNT);
+      buffer.m1 = pushOrUpdate(buffer.m1, tick.epoch, tick.quote, M1_MS, M1_COUNT);
+      buffer.m15 = pushOrUpdate(buffer.m15, tick.epoch, tick.quote, M15_MS, M15_COUNT);
+      buffer.h1 = pushOrUpdate(buffer.h1, tick.epoch, tick.quote, H1_MS, H1_COUNT);
+      buffer.h4 = pushOrUpdate(buffer.h4, tick.epoch, tick.quote, H4_MS, H4_COUNT);
+      buffer.d1 = pushOrUpdate(buffer.d1, tick.epoch, tick.quote, D1_MS, D1_COUNT);
       buffer.lastTick = tick.epoch * 1000;
       buffer.quote = tick.quote;
       buffer.bid = tick.bid ?? buffer.bid;
@@ -358,7 +394,11 @@ export function useLiveInstruments() {
       try {
         return await client.getCandles(symbol, granularity, count);
       } catch (reason) {
-        console.warn(`deriv ${symbol} ${granularity}s history unavailable`, reason);
+        // Symbols with no candle history are expected — fail quietly, never spam
+        // the console with a stack trace for every unsupported granularity.
+        if (!isNoDataError(reason)) {
+          console.warn(`deriv ${symbol} ${granularity}s history unavailable`, reason);
+        }
         return [];
       }
     }
@@ -388,10 +428,19 @@ export function useLiveInstruments() {
         }
       }
 
-      // View-only series (1M / 15M / 1D) — best-effort, never block the live feed.
-      const m1 = await fetchBestEffort(inst.derivSymbol, DERIV_GRANULARITY.M1, M1_COUNT);
-      const m15 = await fetchBestEffort(inst.derivSymbol, DERIV_GRANULARITY.M15, M15_COUNT);
-      const d1 = await fetchBestEffort(inst.derivSymbol, DERIV_GRANULARITY.D1, D1_COUNT);
+      // View-only series (1M / 15M / 1D) — best-effort, never block the live
+      // feed, and only fetched when the base feed actually returned candles
+      // (avoids throwing requests at symbols that have no history at all).
+      const hasBase = h1.length > 0 || h4.length > 0 || m5.length > 0;
+      const m1 = hasBase
+        ? await fetchBestEffort(inst.derivSymbol, DERIV_GRANULARITY.M1, M1_COUNT)
+        : [];
+      const m15 = hasBase
+        ? await fetchBestEffort(inst.derivSymbol, DERIV_GRANULARITY.M15, M15_COUNT)
+        : [];
+      const d1 = hasBase
+        ? await fetchBestEffort(inst.derivSymbol, DERIV_GRANULARITY.D1, D1_COUNT)
+        : [];
 
       if (!alive) return;
       const candles1 = toCandles(h1);
@@ -431,6 +480,14 @@ export function useLiveInstruments() {
             await streamSymbol(symbol);
             if (buffersRef.current.has(symbol)) liveCount += 1;
           } catch (reason) {
+            // No candle history is expected for some instruments — drop it
+            // quietly for this session instead of spamming the console or
+            // counting it as a feed failure.
+            if (isNoDataError(reason)) {
+              noData.add(symbol);
+              streamingRef.current.delete(symbol);
+              return;
+            }
             console.warn("deriv history unavailable", reason);
             failures.push(reason instanceof Error ? reason.message : String(reason));
           }
@@ -454,7 +511,7 @@ export function useLiveInstruments() {
     // streamingRef but have no buffer yet), so clicking a stuck row retries it.
     streamHandlerRef.current = (appSymbol: string) => {
       const inst = universeRef.current.find((i) => i.symbol === appSymbol);
-      if (!inst || buffersRef.current.has(appSymbol)) return;
+      if (!inst || buffersRef.current.has(appSymbol) || noData.has(appSymbol)) return;
       streamingRef.current.add(appSymbol);
       void streamSymbol(appSymbol).catch(() => undefined);
     };
@@ -511,6 +568,23 @@ export function useLiveInstruments() {
       clientRef.current = null;
     };
   }, [token, attempt]);
+
+  // When the token changes (e.g. user edits API key), re-authorize on the
+  // existing connection instead of tearing down the entire WebSocket + history.
+  useEffect(() => {
+    const client = clientRef.current;
+    if (!client || !token || token === prevTokenRef.current) {
+      prevTokenRef.current = token;
+      return;
+    }
+    prevTokenRef.current = token;
+    void client.authorize(token).catch((error) => {
+      console.warn("deriv re-authorize failed", error);
+      setError(
+        `Authorize failed (${error instanceof Error ? error.message : String(error)}) — data will stream without it.`,
+      );
+    });
+  }, [token]);
 
   return {
     data,
