@@ -20,6 +20,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   INSTRUMENTS,
+  build1H,
+  build4H,
   getAllData,
   runEngine,
   type Candle,
@@ -52,10 +54,12 @@ const M15_COUNT = 500;
 const D1_MS = 24 * 60 * 60 * 1000;
 const D1_COUNT = 150;
 const TOKEN_KEY = "deriv_api_token";
-const HISTORY_CONCURRENCY = 6;
-/** Global spacing between history requests (4.5 req/s) — stays under the
- *  Deriv public app id's rate limit while a 70+ symbol universe boots. */
-const HISTORY_PACING_MS = 220;
+const HISTORY_CONCURRENCY = 3;
+/** Global spacing between history requests (~2.5 symbols/s). Each symbol's
+ *  history requests are fetched sequentially, so in-flight load stays gentle
+ *  enough for the Deriv public app id's rate limit while a 70+ symbol universe
+ *  boots (leftover failures are retried by `loadStreaming`). */
+const HISTORY_PACING_MS = 400;
 
 const rawAppId = import.meta.env["VITE_DERIV_APP_ID"];
 const APP_ID =
@@ -92,7 +96,38 @@ function buildSimData(): Record<string, LiveInstrumentData> {
   const base = getAllData();
   const out: Record<string, LiveInstrumentData> = {};
   for (const key of Object.keys(base)) {
-    out[key] = { ...base[key]!, feed: "sim", lastTick: 0, quote: 0, bid: 0, ask: 0 };
+    const item = base[key]!;
+    const quote = item.h1[item.h1.length - 1]?.c ?? item.inst.base;
+    out[key] = { ...item, feed: "sim", lastTick: 0, quote, bid: quote, ask: quote };
+  }
+  return out;
+}
+
+/** Builds sim-mode data for an arbitrary instrument list — used once the live
+ *  universe arrives so every pair renders a chart + a price immediately instead
+ *  of showing a pending placeholder until its history streams in. Live data
+ *  replaces these entries as it loads. */
+function buildSimDataFor(instruments: Instrument[]): Record<string, LiveInstrumentData> {
+  const out: Record<string, LiveInstrumentData> = {};
+  for (const inst of instruments) {
+    const h4 = build4H(inst);
+    const h1 = build1H(inst, h4);
+    const quote = h1[h1.length - 1]?.c ?? inst.base;
+    out[inst.symbol] = {
+      inst,
+      h4,
+      h1,
+      m5: [],
+      m1: [],
+      m15: [],
+      d1: [],
+      result: runEngine(inst, h4, h1),
+      feed: "sim",
+      quote,
+      bid: quote,
+      ask: quote,
+      lastTick: 0,
+    };
   }
   return out;
 }
@@ -416,15 +451,18 @@ export function useLiveInstruments() {
       let m5: DerivCandle[] = [];
       for (let attempt = 0; attempt < 4; attempt++) {
         try {
-          [h4, h1, m5] = await Promise.all([
-            client.getCandles(inst.derivSymbol, DERIV_GRANULARITY.H4, H4_COUNT),
-            client.getCandles(inst.derivSymbol, DERIV_GRANULARITY.H1, H1_COUNT),
-            client.getCandles(inst.derivSymbol, DERIV_GRANULARITY.M5, M5_COUNT),
-          ]);
+          // Sequential (not a parallel Promise.all): the 70+ symbol boot fires
+          // several requests per symbol, and even a small concurrency over a
+          // parallel batch blows past the Deriv public app id's rate limit.
+          h4 = await client.getCandles(inst.derivSymbol, DERIV_GRANULARITY.H4, H4_COUNT);
+          h1 = await client.getCandles(inst.derivSymbol, DERIV_GRANULARITY.H1, H1_COUNT);
+          m5 = await client.getCandles(inst.derivSymbol, DERIV_GRANULARITY.M5, M5_COUNT);
           break;
         } catch (reason) {
           const msg = reason instanceof Error ? reason.message : String(reason);
-          const retriable = /rate limit|rate_limit|throttl|too many|timed out|unavailable/i.test(
+          // Retry transient failures (rate limits, timeouts, socket hiccups);
+          // anything else (invalid symbol, unrecognised request) is permanent.
+          const retriable = /rate limit|rate_limit|throttl|too many|timed out|unavailable|timeout|socket|closed|network|connection/i.test(
             msg,
           );
           if (!retriable || attempt === 3) throw reason;
@@ -471,33 +509,43 @@ export function useLiveInstruments() {
     }
 
     async function loadStreaming(): Promise<void> {
-      const targets = [...streamingRef.current].filter((symbol) => !buffersRef.current.has(symbol));
-      if (targets.length === 0) return;
-
       let liveCount = 0;
       const failures: string[] = [];
-      await mapPool(
-        targets,
-        HISTORY_CONCURRENCY,
-        async (symbol) => {
-          try {
-            await streamSymbol(symbol);
-            if (buffersRef.current.has(symbol)) liveCount += 1;
-          } catch (reason) {
-            // No candle history is expected for some instruments — drop it
-            // quietly for this session instead of spamming the console or
-            // counting it as a feed failure.
-            if (isNoDataError(reason)) {
-              noData.add(symbol);
-              streamingRef.current.delete(symbol);
-              return;
+      // A few retry passes: symbols that hit transient rate-limit / socket
+      // errors during the cold-start burst get their history reloaded without
+      // requiring a manual click on each stuck row.
+      for (let pass = 0; pass < 3; pass++) {
+        const targets = [...streamingRef.current].filter((symbol) => !buffersRef.current.has(symbol));
+        if (targets.length === 0) break;
+
+        await mapPool(
+          targets,
+          HISTORY_CONCURRENCY,
+          async (symbol) => {
+            try {
+              await streamSymbol(symbol);
+              if (buffersRef.current.has(symbol)) liveCount += 1;
+            } catch (reason) {
+              // No candle history is expected for some instruments — drop it
+              // quietly for this session instead of spamming the console or
+              // counting it as a feed failure.
+              if (isNoDataError(reason)) {
+                noData.add(symbol);
+                streamingRef.current.delete(symbol);
+                return;
+              }
+              console.warn(`deriv history unavailable (pass ${pass + 1})`, reason);
+              failures.push(reason instanceof Error ? reason.message : String(reason));
             }
-            console.warn("deriv history unavailable", reason);
-            failures.push(reason instanceof Error ? reason.message : String(reason));
-          }
-        },
-        HISTORY_PACING_MS,
-      );
+          },
+          HISTORY_PACING_MS,
+        );
+
+        if (!alive) return;
+        if (targets.every((symbol) => buffersRef.current.has(symbol))) break; // all loaded
+        // Let the rate-limit window clear before the next pass.
+        if (pass < 2) await sleep(2500);
+      }
 
       if (!alive) return;
       if (liveCount > 0) setError(null);
@@ -550,6 +598,16 @@ export function useLiveInstruments() {
         universeRef.current = built;
         setUniverse(built);
         streamingRef.current = new Set(built.map((i) => i.symbol));
+        // Seed sim data for the whole universe so every pair shows a chart +
+        // price immediately; live history/ticks replace these as they stream in.
+        const seeded = buildSimDataFor(built);
+        setData((prev) => {
+          const next = { ...prev };
+          for (const [symbol, item] of Object.entries(seeded)) {
+            if (!next[symbol]) next[symbol] = item;
+          }
+          return next;
+        });
       } catch (symbolError) {
         console.warn("deriv active_symbols unavailable, keeping favorites", symbolError);
       }

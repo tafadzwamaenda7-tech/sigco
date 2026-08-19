@@ -278,7 +278,7 @@ export function Terminal() {
                 candles={series}
                 result={result}
                 inst={inst}
-                livePrice={quote}
+                livePrice={current.feed === "live" ? quote : 0}
                 timeframe={timeframe}
                 selectedSignal={selectedSignal}
                 onSelectSignal={setSelectedSignal}
@@ -321,7 +321,7 @@ export function Terminal() {
               candles={series}
               result={result}
               inst={inst}
-              livePrice={quote}
+              livePrice={current.feed === "live" ? quote : 0}
               timeframe={timeframe}
               selectedSignal={selectedSignal}
               onSelectSignal={setSelectedSignal}

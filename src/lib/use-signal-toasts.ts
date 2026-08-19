@@ -30,6 +30,8 @@ export function useSignalToasts(data: Record<string, LiveInstrumentData>, enable
     for (const d of Object.values(data)) {
       const last = d.result.signals[d.result.signals.length - 1];
       if (!last) continue;
+      // Simulated signals shouldn't notify — only real live setups.
+      if (d.feed !== "live") continue;
       // Scalps refire too often to notify — they live in the signal feed instead.
       if (last.kind === "scalp") continue;
       const key = d.inst.symbol;
