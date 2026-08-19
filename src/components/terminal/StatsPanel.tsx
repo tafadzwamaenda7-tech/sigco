@@ -4,7 +4,7 @@ import { backtestInstrument } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
 import { SIGNAL_KIND_META } from "@/components/terminal/primitives";
 
-const KINDS: SignalKind[] = ["structure", "sniper", "range", "breakout", "scalp"];
+const KINDS: SignalKind[] = ["structure", "sniper", "range", "breakout", "scalp", "pullback", "momentum"];
 
 function KindRow({
   label,

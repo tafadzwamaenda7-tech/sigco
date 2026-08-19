@@ -22,7 +22,7 @@ export function SignalStrip({
       className="shrink-0 border-t border-border bg-panel px-3 py-2 text-left transition-colors active:bg-surface"
     >
       {signal ? (
-        <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums">
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] tabular-nums sm:gap-2">
           <span
             className="shrink-0 rounded-md px-1.5 py-px text-[9px] font-black uppercase"
             style={{

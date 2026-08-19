@@ -5,23 +5,22 @@
 @custom-variant dark (&:is(.dark *));
 
 /* ═══════════════════════════════════════════════════════════════════════
-   Design System — v3 "App Store" refresh.
+   Design System — v4 "Dark Obsidian"
    
-   Philosophy: surgical contrast, generous whitespace, one accent color,
-   monospace for data, sans for labels. Every surface has a purpose.
+   Deep black backdrop, neon accent palette. Neon yellow (#FFE600) for
+   execution/alerts, electric purple (#8B5CF6) for structure breaks,
+   cyan (#06B6D4) for demand/FVG boxes. High-contrast candles.
    ═══════════════════════════════════════════════════════════════════════ */
 
 @theme inline {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
-  /* Market */
   --color-bull: var(--bull);
   --color-bear: var(--bear);
   --color-liquidity: var(--liquidity);
   --color-tvaccent: var(--tvaccent);
 
-  /* Surfaces */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -36,7 +35,6 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
 
-  /* Semantic */
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
@@ -48,16 +46,17 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
 
-  /* Chart */
   --color-chart-well: var(--chart-well);
 
-  /* Radius */
+  --color-neon: var(--neon);
+  --color-purple-accent: var(--purple-accent);
+  --color-cyan-accent: var(--cyan-accent);
+
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 2px);
   --radius-xl: calc(var(--radius) + 4px);
 
-  /* Motion */
   --duration-fast: 100ms;
   --duration-med: 180ms;
   --duration-slow: 280ms;
@@ -65,45 +64,51 @@
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-/* ─── Dark (default) ─── */
+/* ─── Dark Obsidian (default) ─── */
 .dark, :root {
   --radius: 10px;
 
-  --background: #090b10;
-  --foreground: #e2e4e9;
-  --card: #111318;
-  --card-foreground: #e2e4e9;
-  --panel: #0d0f14;
-  --panel2: #0b0d12;
-  --surface: #14161c;
-  --surface2: #1a1d24;
-  --raised: #1e2028;
+  --background: #0D1117;
+  --foreground: #C9D1D9;
+  --card: #161B22;
+  --card-foreground: #C9D1D9;
+  --panel: #0D1117;
+  --panel2: #0D1117;
+  --surface: #161B22;
+  --surface2: #1C2333;
+  --raised: #21262D;
   --hairline: rgba(255, 255, 255, 0.06);
 
-  --primary: #818cf8;
+  --primary: #58A6FF;
   --primary-foreground: #ffffff;
-  --secondary: #1e2028;
-  --secondary-foreground: #c0c4cc;
-  --muted: #1a1d24;
-  --muted-foreground: #6b7080;
-  --accent: #2a2d36;
-  --accent-foreground: #e2e4e9;
-  --destructive: #f87171;
+  --secondary: #161B22;
+  --secondary-foreground: #8B949E;
+  --muted: #161B22;
+  --muted-foreground: #484F58;
+  --accent: #1C2333;
+  --accent-foreground: #C9D1D9;
+  --destructive: #F85149;
   --destructive-foreground: #ffffff;
 
   --border: rgba(255, 255, 255, 0.06);
   --input: rgba(255, 255, 255, 0.08);
-  --ring: #818cf8;
+  --ring: #58A6FF;
 
-  --bull: #34d399;
-  --bear: #f87171;
-  --liquidity: #fbbf24;
-  --tvaccent: #818cf8;
+  /* Market — TradingView palette */
+  --bull: #26a69a;
+  --bear: #ef5350;
+  --liquidity: #2962FF;
+  --tvaccent: #AB47BC;
 
-  --chart-well: #090b10;
+  /* Extended accents */
+  --neon: #26a69a;
+  --purple-accent: #AB47BC;
+  --cyan-accent: #2962FF;
+
+  --chart-well: #131722;
 }
 
-/* ─── Light ─── */
+/* ─── Light (fallback) ─── */
 :root {
   --background: #f8f9fb;
   --foreground: #1a1d24;
@@ -136,6 +141,10 @@
   --liquidity: #f59e0b;
   --tvaccent: #6366f1;
 
+  --neon: #FFE600;
+  --purple-accent: #8B5CF6;
+  --cyan-accent: #06B6D4;
+
   --chart-well: #090b10;
 }
 
@@ -151,7 +160,7 @@
   }
 
   ::selection {
-    background: color-mix(in srgb, var(--tvaccent) 25%, transparent);
+    background: color-mix(in srgb, var(--purple-accent) 25%, transparent);
   }
 
   html, body, #root {
@@ -203,6 +212,11 @@
     100% { background-color: color-mix(in srgb, var(--flash-color, var(--bull)) 0%, transparent); }
   }
 
+  @keyframes scan-line {
+    0% { transform: translateY(-100%); }
+    100% { transform: translateY(100vh); }
+  }
+
   .price-flash {
     animation: price-flash 400ms var(--ease-out) both;
   }
@@ -223,21 +237,29 @@
     animation: shimmer 1.4s ease-in-out infinite;
   }
 
+  /* Glassmorphism utility */
+  .glass {
+    background: rgba(14, 14, 17, 0.75);
+    backdrop-filter: blur(12px) saturate(150%);
+    -webkit-backdrop-filter: blur(12px) saturate(150%);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
   /* ── Scrollbars ── */
 
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.06);
     border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.12);
   }
 
   .no-scrollbar {
@@ -258,7 +280,7 @@
     appearance: none;
     height: 3px;
     border-radius: 999px;
-    background: linear-gradient(to right, var(--tvaccent), var(--tvaccent) var(--risk-fill, 50%), rgba(255,255,255,0.08) var(--risk-fill, 50%));
+    background: linear-gradient(to right, var(--purple-accent), var(--purple-accent) var(--risk-fill, 50%), rgba(255,255,255,0.06) var(--risk-fill, 50%));
     outline: none;
     cursor: pointer;
   }
@@ -268,9 +290,9 @@
     height: 14px;
     width: 14px;
     border-radius: 999px;
-    background: var(--tvaccent);
+    background: var(--purple-accent);
     border: 2px solid var(--background);
-    box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+    box-shadow: 0 0 8px rgba(139, 92, 246, 0.4);
     transition: transform var(--duration-fast) var(--ease-out);
   }
   input[type="range"].risk-range::-webkit-slider-thumb:hover {
@@ -280,9 +302,9 @@
     height: 14px;
     width: 14px;
     border-radius: 999px;
-    background: var(--tvaccent);
+    background: var(--purple-accent);
     border: 2px solid var(--background);
-    box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+    box-shadow: 0 0 8px rgba(139, 92, 246, 0.4);
     cursor: pointer;
   }
 

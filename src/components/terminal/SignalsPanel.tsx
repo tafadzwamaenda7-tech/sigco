@@ -1,105 +1,132 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { EngineResult, Instrument, Signal } from "@/lib/signal-engine";
 import { fmtPrice, fmtSignalTime } from "@/lib/format";
 import { SignalGradeBadge, SignalKindBadge, Triangle } from "@/components/terminal/primitives";
 
-export function SignalTicket({ s, inst }: { s: Signal; inst: Instrument }) {
+export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: { s: Signal; inst: Instrument; defaultOpen?: boolean; onSelectSignal?: (signal: Signal | null) => void }) {
+  const [open, setOpen] = useState(defaultOpen);
   const buy = s.direction === "BUY";
-  const tone = buy ? "var(--bull)" : "var(--bear)";
+  const tone = buy ? "var(--neon)" : "var(--purple-accent)";
+
   return (
-    <article
-      className="overflow-hidden rounded-xl border border-border bg-card"
-      style={{ borderLeft: `3px solid ${tone}` }}
-    >
-      <header className="flex items-center justify-between gap-2 px-3 pb-2 pt-2.5">
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span
-            className="flex items-center gap-1.5 font-mono text-xs font-bold tracking-wider"
-            style={{ color: tone }}
-          >
-            <Triangle dir={buy ? "up" : "down"} color={tone} size={8} />
-            {s.direction}
-          </span>
-          <SignalKindBadge kind={s.kind} />
-          <SignalGradeBadge
-            grade={s.grade}
-            score={s.score}
-            title={`${s.score}% confidence — ${s.qualityFactors.join(" · ")}`}
-          />
-        </span>
-        <span className="shrink-0 font-mono text-[10px] text-muted-foreground/40">
-          {fmtSignalTime(s.time)}
-        </span>
-      </header>
-      <div className="grid grid-cols-3 gap-2 px-3 pb-2">
-        {(
-          [
-            ["Entry", s.entry],
-            ["Stop", s.stop],
-            ["Target", s.target],
-          ] as const
-        ).map(([k, v]) => (
-          <div key={k}>
-            <div className="text-[9px] uppercase tracking-wider text-muted-foreground/40">{k}</div>
-            <div
-              className="mt-0.5 font-mono text-[11px] font-semibold tabular-nums"
-              style={k === "Entry" ? { color: tone } : undefined}
-            >
-              {fmtPrice(v, inst.digits)}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center gap-2 px-3 pb-2">
+    <article className="overflow-hidden rounded-lg border border-border/40 bg-card/80 backdrop-blur-sm">
+      {/* Compact header : always visible */}
+      <button
+        type="button"
+        onClick={() => { setOpen((v) => !v); onSelectSignal?.(open ? null : s); }}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-surface/40"
+      >
+        {/* Direction badge : the primary visual element */}
         <span
-          className="rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+          className="flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] font-black uppercase tracking-wider"
           style={{
             color: tone,
-            background: `color-mix(in srgb, ${tone} 8%, transparent)`,
+            background: `color-mix(in srgb, ${tone} 12%, transparent)`,
+            boxShadow: `0 0 12px color-mix(in srgb, ${tone} 15%, transparent)`,
           }}
         >
-          {s.rr.toFixed(1)}:1 R:R
+          <Triangle dir={buy ? "up" : "down"} color={tone} size={8} />
+          {s.direction}
         </span>
-      </div>
-      <ul className="space-y-1 px-3 pb-3">
-        {s.reasons.map((r) => (
-          <li key={r} className="flex gap-1.5 text-[10px] leading-relaxed text-muted-foreground/50">
-            <span className="shrink-0" style={{ color: tone }}>—</span>
-            <span>{r}</span>
-          </li>
-        ))}
-      </ul>
+
+        <SignalKindBadge kind={s.kind} />
+        <SignalGradeBadge grade={s.grade} score={s.score} />
+
+        <div className="flex-1" />
+
+        <span className="font-mono text-[10px] font-semibold tabular-nums" style={{ color: tone }}>
+          {s.rr.toFixed(1)}:1
+        </span>
+
+        <span className="font-mono text-[9px] text-muted-foreground/30">
+          {fmtSignalTime(s.time)}
+        </span>
+
+        {/* Chevron */}
+        <svg
+          viewBox="0 0 16 16"
+          className="h-3 w-3 shrink-0 text-muted-foreground/30 transition-transform duration-150"
+          style={{ transform: open ? "rotate(90deg)" : "rotate(0deg)" }}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+        >
+          <path d="M6 4l4 4-4 4" />
+        </svg>
+      </button>
+
+      {/* Expanded details : entry, SL, TP, reasons, ICT confluences */}
+      {open && (
+        <div className="border-t border-border/30 px-3 pb-3 pt-2 animate-rise">
+          {/* Entry / SL / TP row : pill bar */}
+          <div className="mb-2 flex items-center gap-1 rounded-lg bg-surface/60 p-1.5">
+            {(
+              [
+                ["ENTRY", s.entry, tone],
+                ["SL", s.stop, "#F87171"],
+                ["TP", s.target, "#34D399"],
+              ] as const
+            ).map(([label, price, col]) => (
+              <div key={label} className="flex flex-1 flex-col items-center gap-0.5">
+                <span className="font-mono text-[8px] font-bold uppercase tracking-widest" style={{ color: col, opacity: 0.6 }}>
+                  {label}
+                </span>
+                <span className="font-mono text-[11px] font-bold tabular-nums text-foreground">
+                  {fmtPrice(price, inst.digits)}
+                </span>
+              </div>
+            ))}
+            <div className="flex flex-col items-center gap-0.5 border-l border-border/30 pl-2">
+              <span className="font-mono text-[8px] font-bold uppercase tracking-widest text-muted-foreground/40">
+                R:R
+              </span>
+              <span className="font-mono text-[11px] font-bold tabular-nums" style={{ color: tone }}>
+                {s.rr.toFixed(1)}
+              </span>
+            </div>
+          </div>
+
+          {/* Reasons */}
+          <ul className="space-y-0.5">
+            {s.reasons.map((r) => (
+              <li key={r} className="flex gap-1.5 text-[10px] leading-relaxed text-muted-foreground/50">
+                <span className="shrink-0 text-muted-foreground/20">—</span>
+                <span>{r}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </article>
   );
 }
 
-function SignalsPanelInner({ inst, result }: { inst: Instrument; result: EngineResult }) {
+function SignalsPanelInner({ inst, result, onSelectSignal }: { inst: Instrument; result: EngineResult; onSelectSignal?: (signal: Signal | null) => void }) {
   const sigs = result.signals;
   return (
     <section className="flex min-h-0 flex-col">
-      <header className="flex shrink-0 items-center justify-between border-b border-border pb-2">
-        <h2 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+      <header className="flex shrink-0 items-center justify-between border-b border-border/30 pb-2">
+        <h2 className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-muted-foreground/60">
           <span className="relative flex h-1.5 w-1.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-60" />
-            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-primary" />
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60" style={{ background: "var(--neon)" }} />
+            <span className="relative inline-flex h-1.5 w-1.5 rounded-full" style={{ background: "var(--neon)" }} />
           </span>
           Signals
         </h2>
-        <span className="rounded-full border border-border bg-surface px-2 font-mono text-[10px] font-semibold text-foreground/60">
+        <span className="rounded-md border border-border/40 bg-surface/60 px-2 font-mono text-[10px] font-bold text-foreground/50">
           {sigs.length}
         </span>
       </header>
-      <div className="min-h-0 space-y-2.5 overflow-y-auto pt-2.5">
+      <div className="min-h-0 space-y-1.5 overflow-y-auto pt-2.5">
         {sigs.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border p-6 text-center">
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-surface">
-              <span className="font-mono text-lg text-muted-foreground/30">0</span>
+          <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border/30 p-6 text-center">
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-surface/60">
+              <span className="font-mono text-lg text-muted-foreground/20">0</span>
             </div>
             <div>
-              <p className="text-[11px] font-semibold text-foreground/50">No signals yet</p>
-              <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground/50">
-                The engine needs structure, zone, sweep and confirmation to align
-                before marking a trade.
+              <p className="text-[11px] font-semibold text-foreground/40">No signals</p>
+              <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground/40">
+                Waiting for structure, zone, sweep and confirmation to align.
               </p>
             </div>
           </div>
@@ -107,7 +134,7 @@ function SignalsPanelInner({ inst, result }: { inst: Instrument; result: EngineR
           sigs
             .slice()
             .reverse()
-            .map((s) => <SignalTicket key={s.time} s={s} inst={inst} />)
+            .map((s) => <SignalTicket key={s.time} s={s} inst={inst} onSelectSignal={onSelectSignal} />)
         )}
       </div>
     </section>

@@ -5,19 +5,24 @@ export const BULL = "var(--bull)";
 export const BEAR = "var(--bear)";
 export const LIQ = "var(--liquidity)";
 export const ACCENT = "var(--tvaccent)";
-export const AXIS = "var(--chart-axis)";
-export const GRID = "var(--chart-grid)";
+export const NEON = "var(--neon)";
+export const PURPLE = "var(--purple-accent)";
+export const CYAN = "var(--cyan-accent)";
+export const AXIS = "rgba(255,255,255,0.18)";
+export const GRID = "rgba(255,255,255,0.025)";
 
 export const SIGNAL_KIND_META: Record<SignalKind, { label: string; color: string }> = {
-  structure: { label: "STRUCT", color: "var(--tvaccent)" },
-  sniper: { label: "SNIPER", color: "#f472b6" },
-  range: { label: "RANGE", color: "var(--liquidity)" },
-  breakout: { label: "BO", color: "#22d3ee" },
-  scalp: { label: "SCALP", color: "#a78bfa" },
+  structure: { label: "STRUCT", color: "#8B5CF6" },
+  sniper: { label: "SNIPER", color: "#F472B6" },
+  range: { label: "RANGE", color: "#06B6D4" },
+  breakout: { label: "BO", color: "#22D3EE" },
+  scalp: { label: "SCALP", color: "#A78BFA" },
+  pullback: { label: "PB", color: "#34D399" },
+  momentum: { label: "MOM", color: "#FB923C" },
 };
 
 const badge =
-  "inline-flex items-center rounded-lg border px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider";
+  "inline-flex items-center rounded-md border px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider";
 
 export function SignalKindBadge({ kind }: { kind: SignalKind }) {
   const meta = SIGNAL_KIND_META[kind];
@@ -27,7 +32,7 @@ export function SignalKindBadge({ kind }: { kind: SignalKind }) {
       style={{
         color: meta.color,
         borderColor: `color-mix(in srgb, ${meta.color} 20%, transparent)`,
-        background: `color-mix(in srgb, ${meta.color} 8%, transparent)`,
+        background: `color-mix(in srgb, ${meta.color} 10%, transparent)`,
       }}
     >
       {meta.label}
@@ -36,10 +41,10 @@ export function SignalKindBadge({ kind }: { kind: SignalKind }) {
 }
 
 export const SIGNAL_GRADE_META: Record<SignalGrade, { color: string; label: string }> = {
-  "A+": { color: "var(--bull)", label: "A+" },
-  A: { color: "#6ee7b7", label: "A" },
-  B: { color: "var(--liquidity)", label: "B" },
-  C: { color: "var(--muted-foreground)", label: "C" },
+  "A+": { color: "#FFE600", label: "A+" },
+  A: { color: "#34D399", label: "A" },
+  B: { color: "#06B6D4", label: "B" },
+  C: { color: "#5A5A66", label: "C" },
 };
 
 export function SignalGradeBadge({
@@ -59,11 +64,11 @@ export function SignalGradeBadge({
       style={{
         color: meta.color,
         borderColor: `color-mix(in srgb, ${meta.color} 20%, transparent)`,
-        background: `color-mix(in srgb, ${meta.color} 8%, transparent)`,
+        background: `color-mix(in srgb, ${meta.color} 10%, transparent)`,
       }}
     >
       {meta.label}
-      <span className="font-semibold opacity-70">{score}</span>
+      <span className="font-semibold opacity-60">{score}</span>
     </span>
   );
 }
@@ -116,15 +121,15 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       ref={railRef}
-      className={`relative flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 ${
+      className={`relative flex items-center gap-0.5 rounded-lg border border-border/50 bg-surface/80 p-0.5 backdrop-blur-sm ${
         className ?? ""
       }`}
     >
       {thumb && (
         <span
           aria-hidden="true"
-          className="absolute bottom-0.5 top-0.5 rounded-md bg-surface2"
-          style={{ left: thumb.left, width: thumb.width }}
+          className="absolute bottom-0.5 top-0.5 rounded-md"
+          style={{ left: thumb.left, width: thumb.width, background: "rgba(139, 92, 246, 0.12)" }}
         />
       )}
       {items.map((item) => {
@@ -142,7 +147,7 @@ export function SegmentedControl<T extends string>({
               size === "sm"
                 ? "px-1.5 py-2.5 min-h-10 text-[10px] lg:py-1 lg:min-h-0"
                 : "px-1.5 py-2.5 min-h-10 text-[10px] lg:px-1.5 lg:py-1.5 lg:min-h-0"
-            } ${active ? "text-foreground" : "text-muted-foreground/60 hover:text-muted-foreground"}`}
+            } ${active ? "text-foreground" : "text-muted-foreground/50 hover:text-muted-foreground"}`}
           >
             {item}
           </button>
@@ -173,25 +178,25 @@ export function Triangle({
 
 export function BrandMark() {
   return (
-    <svg viewBox="0 0 24 24" className="h-4.5 w-4.5" aria-hidden="true">
-      <line x1="7" x2="7" y1="3" y2="21" stroke={BULL} strokeWidth="1.5" />
-      <rect x="3.5" y="9" width="7" height="7" fill={BULL} />
-      <line x1="17" x2="17" y1="4" y2="20" stroke={BEAR} strokeWidth="1.5" />
-      <rect x="13.5" y="5" width="7" height="7" fill={BEAR} />
+    <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
+      <line x1="7" x2="7" y1="3" y2="21" stroke={NEON} strokeWidth="2" />
+      <rect x="3.5" y="9" width="7" height="7" fill={NEON} rx="1" />
+      <line x1="17" x2="17" y1="4" y2="20" stroke={PURPLE} strokeWidth="2" />
+      <rect x="13.5" y="5" width="7" height="7" fill={PURPLE} rx="1" />
     </svg>
   );
 }
 
 export function BiasChip({ bias }: { bias: EngineResult["bias"] }) {
-  const tone = bias === "bullish" ? "var(--bull)" : bias === "bearish" ? "var(--bear)" : "var(--muted-foreground)";
-  const label = bias === "bullish" ? "Bullish" : bias === "bearish" ? "Bearish" : "Range";
+  const tone = bias === "bullish" ? NEON : bias === "bearish" ? PURPLE : "#5A5A66";
+  const label = bias === "bullish" ? "BULLISH" : bias === "bearish" ? "BEARISH" : "RANGE";
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
+      className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
       style={{
-        borderColor: `color-mix(in srgb, ${tone} 20%, transparent)`,
+        borderColor: `color-mix(in srgb, ${tone} 25%, transparent)`,
         color: tone,
-        background: `color-mix(in srgb, ${tone} 8%, transparent)`,
+        background: `color-mix(in srgb, ${tone} 10%, transparent)`,
       }}
     >
       {bias !== "range" && (

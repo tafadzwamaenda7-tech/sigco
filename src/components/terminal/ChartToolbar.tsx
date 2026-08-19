@@ -54,7 +54,6 @@ export function ChartToolbar({
 }) {
   const change = changeSince(quote, data.h1);
   const changeTone = change > 0 ? BULL : change < 0 ? BEAR : "var(--muted-foreground)";
-  const zonesActive = data.result.zones.filter((z) => !z.mitigated && !z.invalidated).length;
 
   return (
     <div className="flex shrink-0 flex-nowrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-panel px-3 py-1.5 sm:px-4">
@@ -95,9 +94,6 @@ export function ChartToolbar({
           </span>
         )}
         <span className="hidden items-center gap-3 font-mono text-[10px] text-muted-foreground/40 md:flex">
-          <span>
-            ZONES <span className="text-foreground/60">{zonesActive}</span>
-          </span>
           <span>
             SIGNALS <span className="text-foreground/60">{data.result.signals.length}</span>
           </span>

@@ -52,7 +52,6 @@ const M15_COUNT = 500;
 const D1_MS = 24 * 60 * 60 * 1000;
 const D1_COUNT = 150;
 const TOKEN_KEY = "deriv_api_token";
-const RESCAN_MS = 250;
 const HISTORY_CONCURRENCY = 6;
 /** Global spacing between history requests (4.5 req/s) — stays under the
  *  Deriv public app id's rate limit while a 70+ symbol universe boots. */
@@ -119,33 +118,34 @@ function toCandles(rows: DerivCandle[]): Candle[] {
 }
 
 /** Streams a tick into the rolling buffer, rolling to a new bar at timeframe boundaries.
- *  Returns a NEW array (never mutates the input) so React state stays referentially
- *  stable between renders. */
+ *  Mutates the last bar in-place for the common same-boundary case (no array copy),
+ *  only allocates when creating a new bar or trimming length. Returns true if a new
+ *  bar was created (caller should rebuild), false if only OHLC updated (cheap). */
 function pushOrUpdate(
   bars: Candle[],
   epochSec: number,
   quote: number,
   barMs: number,
   maxLen: number,
-): Candle[] {
+): boolean {
   const boundaryMs = Math.floor(epochSec / (barMs / 1000)) * barMs;
   const last = bars[bars.length - 1];
   if (!last) {
-    return [{ t: boundaryMs, o: quote, h: quote, l: quote, c: quote }];
-  }
-  if (boundaryMs > last.t) {
-    const next = [...bars, { t: boundaryMs, o: quote, h: quote, l: quote, c: quote }];
-    return next.length > maxLen ? next.slice(next.length - maxLen) : next;
+    bars.push({ t: boundaryMs, o: quote, h: quote, l: quote, c: quote });
+    return true;
   }
   if (boundaryMs === last.t) {
-    const next = [...bars];
-    const updated = next[next.length - 1]!;
-    if (quote > updated.h) updated.h = quote;
-    if (quote < updated.l) updated.l = quote;
-    updated.c = quote;
-    return next;
+    if (quote > last.h) last.h = quote;
+    if (quote < last.l) last.l = quote;
+    last.c = quote;
+    return false;
   }
-  return bars;
+  if (boundaryMs > last.t) {
+    bars.push({ t: boundaryMs, o: quote, h: quote, l: quote, c: quote });
+    if (bars.length > maxLen) bars.splice(0, bars.length - maxLen);
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -306,7 +306,6 @@ export function useLiveInstruments() {
     if (typeof window === "undefined") return;
 
     let alive = true;
-    let rescan: ReturnType<typeof setInterval> | null = null;
     let wsConnected = false;
     const unsubs = new Map<string, () => void>();
     // Instruments that returned no candle history this session — silently
@@ -322,6 +321,9 @@ export function useLiveInstruments() {
         wsConnected = next === "connected";
         if (next === "connected") {
           setStatus("connecting");
+        } else if (next === "disconnected" || next === "error") {
+          setStatus(buffersRef.current.size > 0 ? "live" : "sim");
+          setError(next === "disconnected" ? "Connection lost after 20 retries" : "WebSocket error");
         } else {
           setStatus(buffersRef.current.size > 0 ? "live" : "sim");
         }
@@ -341,8 +343,7 @@ export function useLiveInstruments() {
         !inst ||
         !buffer ||
         buffer.h4.length < 24 ||
-        buffer.h1.length < 96 ||
-        buffer.m5.length < 40
+        buffer.h1.length < 96
       )
         return;
       // Nothing new since the last build — skip the engine entirely and keep
@@ -371,16 +372,19 @@ export function useLiveInstruments() {
     function pushTick(symbol: string, tick: DerivTick): void {
       const buffer = buffersRef.current.get(symbol);
       if (!buffer) return;
-      buffer.m5 = pushOrUpdate(buffer.m5, tick.epoch, tick.quote, M5_MS, M5_COUNT);
-      buffer.m1 = pushOrUpdate(buffer.m1, tick.epoch, tick.quote, M1_MS, M1_COUNT);
-      buffer.m15 = pushOrUpdate(buffer.m15, tick.epoch, tick.quote, M15_MS, M15_COUNT);
-      buffer.h1 = pushOrUpdate(buffer.h1, tick.epoch, tick.quote, H1_MS, H1_COUNT);
-      buffer.h4 = pushOrUpdate(buffer.h4, tick.epoch, tick.quote, H4_MS, H4_COUNT);
-      buffer.d1 = pushOrUpdate(buffer.d1, tick.epoch, tick.quote, D1_MS, D1_COUNT);
+      let needRebuild = false;
+      needRebuild = pushOrUpdate(buffer.m5, tick.epoch, tick.quote, M5_MS, M5_COUNT) || needRebuild;
+      pushOrUpdate(buffer.m1, tick.epoch, tick.quote, M1_MS, M1_COUNT);
+      pushOrUpdate(buffer.m15, tick.epoch, tick.quote, M15_MS, M15_COUNT);
+      needRebuild = pushOrUpdate(buffer.h1, tick.epoch, tick.quote, H1_MS, H1_COUNT) || needRebuild;
+      needRebuild = pushOrUpdate(buffer.h4, tick.epoch, tick.quote, H4_MS, H4_COUNT) || needRebuild;
+      pushOrUpdate(buffer.d1, tick.epoch, tick.quote, D1_MS, D1_COUNT);
       buffer.lastTick = tick.epoch * 1000;
       buffer.quote = tick.quote;
       buffer.bid = tick.bid ?? buffer.bid;
       buffer.ask = tick.ask ?? buffer.ask;
+      // Only rebuild engine when a new bar boundary is crossed (cheap on same-bar ticks)
+      if (needRebuild) refreshSymbol(symbol);
     }
 
     /** Fetches history for one instrument, seeds its buffer + subscribes to ticks.
@@ -499,11 +503,6 @@ export function useLiveInstruments() {
       if (liveCount > 0) setError(null);
       else if (failures.length > 0) setError(`Deriv history unavailable: ${failures[0]}`);
       if (alive) setStatus(wsConnected && liveCount > 0 ? "live" : "sim");
-      if (!rescan) {
-        rescan = setInterval(() => {
-          for (const symbol of buffersRef.current.keys()) refreshSymbol(symbol);
-        }, RESCAN_MS);
-      }
     }
 
     // On-demand streaming for symbols selected after the initial load. Also
@@ -562,7 +561,6 @@ export function useLiveInstruments() {
 
     return () => {
       alive = false;
-      if (rescan !== null) clearInterval(rescan);
       for (const unsubscribe of unsubs.values()) unsubscribe();
       client.close();
       clientRef.current = null;

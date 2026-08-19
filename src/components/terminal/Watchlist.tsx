@@ -49,7 +49,7 @@ function RowItem({
           onSelect(row.symbol);
         }
       }}
-      className={`group flex min-h-[44px] w-full min-w-[240px] shrink-0 cursor-pointer items-center justify-between gap-3 border-l-2 px-3 py-2.5 text-left transition-all duration-200 lg:min-w-0 ${
+      className={`group flex min-h-[44px] w-full shrink-0 cursor-pointer items-center justify-between gap-3 border-l-2 px-3 py-2.5 text-left transition-all duration-200 lg:min-w-0 ${
         active
           ? "border-l-primary bg-primary/[0.06]"
           : "border-l-transparent hover:bg-surface"
@@ -85,7 +85,7 @@ function RowItem({
         </span>
       </span>
 
-      <span className="hidden items-center xl:flex">
+      <span className="hidden items-center md:flex">
         <Sparkline values={row.spark} tone={row.tone} className="mr-2 shrink-0" />
       </span>
 
@@ -249,10 +249,13 @@ export function Watchlist({
           <button
             type="button"
             onClick={() => setFilter("")}
-            className="font-mono text-[10px] text-muted-foreground/40 hover:text-foreground/60"
+            className="flex h-4 w-4 items-center justify-center rounded text-muted-foreground/40 hover:text-foreground/60"
             aria-label="Clear filter"
           >
-            Esc
+            <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <line x1="2" y1="2" x2="10" y2="10" />
+              <line x1="10" y1="2" x2="2" y2="10" />
+            </svg>
           </button>
         )}
       </div>
@@ -271,7 +274,7 @@ export function Watchlist({
               </span>
               <span>{group.items.length}</span>
             </div>
-            <div className="flex overflow-x-auto lg:flex-col lg:overflow-visible">
+            <div className="flex flex-col overflow-y-auto lg:flex-col lg:overflow-visible">
               {group.items.map((row) => (
                 <RowItem
                   key={row.symbol}
@@ -323,7 +326,7 @@ export function WatchlistStrip({
             key={inst.symbol}
             type="button"
             onClick={() => onSelect(inst.symbol)}
-            className={`flex h-8 shrink-0 snap-start items-baseline gap-1.5 rounded-lg border px-2.5 transition-all duration-200 ${
+            className={`flex h-8 shrink-0 snap-start items-baseline gap-1.5 rounded-lg border px-2 transition-all duration-200 ${
               isActive
                 ? "border-primary/40 bg-primary/10 text-primary"
                 : "border-border bg-surface text-muted-foreground hover:text-foreground/70"

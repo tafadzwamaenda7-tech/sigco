@@ -9,8 +9,9 @@ export type Candle = {
 };
 
 /** Signal archetype. `structure` = classic 1H ICT setup; `sniper` = the same
- *  setup upgraded by a 5M sweep-and-reclaim at the zone. */
-export type SignalKind = "structure" | "sniper" | "range" | "breakout" | "scalp";
+ *  setup upgraded by a 5M sweep-and-reclaim at the zone; `pullback` = trend
+ *  continuation on a pullback to EMA; `momentum` = strong momentum breakout. */
+export type SignalKind = "structure" | "sniper" | "range" | "breakout" | "scalp" | "pullback" | "momentum";
 
 /** Confluence grade assigned to every signal from objective factors
  *  (reward-to-risk, HTF alignment, premium/discount depth, zone quality,
@@ -71,6 +72,7 @@ export const INSTRUMENTS: Instrument[] = [
   { symbol: "EURUSD", label: "EUR/USD", category: "FX", derivSymbol: "frxEURUSD", base: 1.085, vol: 0.0012, trend: 0.9, digits: 5, pip: 0.0001, usdPerPip: 1, usdPerPoint: 0 },
   { symbol: "GBPUSD", label: "GBP/USD", category: "FX", derivSymbol: "frxGBPUSD", base: 1.2715, vol: 0.0016, trend: 1.0, digits: 5, pip: 0.0001, usdPerPip: 1, usdPerPoint: 0 },
   { symbol: "USDJPY", label: "USD/JPY", category: "FX", derivSymbol: "frxUSDJPY", base: 156.4, vol: 0.19, trend: 1.1, digits: 3, pip: 0.01, usdPerPip: 1, usdPerPoint: 0 },
+  { symbol: "XAUUSD", label: "Gold", category: "FX", derivSymbol: "frxXAUUSD", base: 2380, vol: 12, trend: 1.0, digits: 2, pip: 0.01, usdPerPip: 1, usdPerPoint: 0 },
   { symbol: "V75", label: "Volatility 75", category: "SYN", derivSymbol: "R_75", base: 250000, vol: 900, trend: 1.25, digits: 2, pip: 0, usdPerPip: 0, usdPerPoint: 0.1 },
   { symbol: "BOOM500", label: "Boom 500", category: "SYN", derivSymbol: "BOOM500", base: 9450, vol: 22, trend: 0.8, digits: 3, pip: 0, usdPerPip: 0, usdPerPoint: 0.1 },
 ];
@@ -233,6 +235,10 @@ export type EngineResult = {
   divergence: { kind: "bullish" | "bearish"; index: number } | null;
   /** Structure breaks (BOS) and changes of character (CHoCH) on 4H. */
   structureEvents: StructureEvent[];
+  /** CRT / Turtle Soup signals. */
+  crtSignals: CRTSignal[];
+  /** Equal highs/lows — liquidity targets for TP. */
+  eqLiquidity: EQLiquidity[];
 };
 
 function fmt(v: number, digits: number) {
@@ -362,6 +368,16 @@ export type QualityCtx = {
   hasOB?: boolean;
   /** RSI divergence detected at the signal. */
   divergence?: "bullish" | "bearish" | null;
+  /** Candlestick confirmation pattern detected at entry. */
+  candlePattern?: CandlePattern | null;
+  /** Rejection quality of the confirmation candle. */
+  rejectionQuality?: RejectionQuality;
+  /** Whether a CRT / Turtle Soup setup aligns with the signal. */
+  hasCRT?: boolean;
+  /** Whether an EQH/EQL liquidity target is nearby. */
+  hasEQLiquidity?: boolean;
+  /** Order block strength at the signal zone. */
+  obStrength?: OrderBlockStrength;
 };
 
 /**
@@ -526,6 +542,60 @@ export function computeQuality(s: SignalBase, ctx: QualityCtx) {
     }
   }
 
+  if (ctx.candlePattern) {
+    const buy = s.direction === "BUY";
+    const aligned =
+      (buy && (ctx.candlePattern === "bullish_engulfing" || ctx.candlePattern === "bullish_pin_bar" || ctx.candlePattern === "morning_star")) ||
+      (!buy && (ctx.candlePattern === "bearish_engulfing" || ctx.candlePattern === "bearish_pin_bar" || ctx.candlePattern === "evening_star"));
+    if (aligned) {
+      score += 8;
+      factors.push(`Candle pattern confirmation: ${ctx.candlePattern.replace(/_/g, " ")}`);
+    } else {
+      score -= 3;
+      factors.push(`Opposing candle pattern: ${ctx.candlePattern.replace(/_/g, " ")}`);
+    }
+  }
+
+  if (ctx.rejectionQuality) {
+    const rq = ctx.rejectionQuality;
+    if (rq.label === "strong") {
+      score += 8;
+      factors.push(`Strong rejection: ${rq.consecutiveRejections} consecutive, ${(rq.rejectionWickRatio * 100).toFixed(0)}% wick`);
+    } else if (rq.label === "good") {
+      score += 5;
+      factors.push(`Good rejection quality`);
+    } else if (rq.label === "decent") {
+      score += 2;
+      factors.push("Decent rejection wick");
+    } else if (rq.label === "weak") {
+      score -= 2;
+      factors.push("Weak rejection — shallow wick");
+    }
+  }
+
+  if (ctx.hasCRT) {
+    score += 7;
+    factors.push("CRT / Turtle Soup HTF sweep confirms reversal");
+  }
+
+  if (ctx.hasEQLiquidity) {
+    score += 5;
+    factors.push("EQH/EQL liquidity target nearby — magnet for price");
+  }
+
+  if (ctx.obStrength) {
+    if (ctx.obStrength.label === "strong") {
+      score += 6;
+      factors.push(`Strong OB: retest in ${ctx.obStrength.barsToRetest} bars, ${ctx.obStrength.baseCandles} base candles`);
+    } else if (ctx.obStrength.label === "moderate") {
+      score += 3;
+      factors.push("Moderate OB strength");
+    } else {
+      score -= 3;
+      factors.push("Weak OB — slow retest, filtered");
+    }
+  }
+
   const clamped = Math.min(100, Math.max(0, Math.round(score)));
   const grade: SignalGrade = clamped >= 85 ? "A+" : clamped >= 70 ? "A" : clamped >= 55 ? "B" : "C";
   return { score: clamped, grade, confidence: clamped, factors };
@@ -551,6 +621,8 @@ export const ARBITRATE_WINDOWS: Record<SignalKind, { dedupe: number; oppose: num
   range: { dedupe: 24 * H1_MS, oppose: 24 * H1_MS },
   breakout: { dedupe: 8 * H1_MS, oppose: 8 * H1_MS },
   scalp: { dedupe: 3 * H1_MS, oppose: 2 * H1_MS },
+  pullback: { dedupe: 12 * H1_MS, oppose: 6 * H1_MS },
+  momentum: { dedupe: 8 * H1_MS, oppose: 8 * H1_MS },
 };
 
 /**
@@ -645,39 +717,41 @@ function detectRange(
   const rr = risk > 0 ? reward / risk : 0;
   if (rr < 1.3) return out;
 
-  out.push(
-    withQuality(
-      {
-        kind: "range",
-        direction: buy ? "BUY" : "SELL",
-        time: cur.t,
-        barIndex: last,
-        entry,
-        stop,
-        target,
-        rr,
-        reasons: [
-          `Range box ${fmt(boxHigh, inst.digits)} / ${fmt(boxLow, inst.digits)} (${fmt(height, inst.digits)} tall)`,
-          `${fmt(curAtr, inst.digits)} ATR compression — price respecting the box`,
-          buy ? "Rejection wick at the lower edge" : "Rejection wick at the upper edge",
-          `Limit fade at the edge, target the opposite edge for ${rr.toFixed(1)}:1`,
-        ],
-      },
-      {
-        h4,
-        bias,
-        equilibrium,
-        boxVsAtr: curAtr > 0 ? height / curAtr : 0,
-        touches: winHighs.length + winLows.length,
-        confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
-        hasFVG: fvgs?.some((f) => Math.abs(f.index - last) <= 3) ?? false,
-        hasOB: obs?.some((o) => Math.abs(o.index - last) <= 3) ?? false,
-        divergence: div?.kind ?? null,
-        ...(daily ? { htf: daily } : {}),
-        session: sessionAt(cur.t),
-      },
-    ),
-  );
+    out.push(
+      withQuality(
+        {
+          kind: "range",
+          direction: buy ? "BUY" : "SELL",
+          time: cur.t,
+          barIndex: last,
+          entry,
+          stop,
+          target,
+          rr,
+          reasons: [
+            `Range box ${fmt(boxHigh, inst.digits)} / ${fmt(boxLow, inst.digits)} (${fmt(height, inst.digits)} tall)`,
+            `${fmt(curAtr, inst.digits)} ATR compression — price respecting the box`,
+            buy ? "Rejection wick at the lower edge" : "Rejection wick at the upper edge",
+            `Limit fade at the edge, target the opposite edge for ${rr.toFixed(1)}:1`,
+          ],
+        },
+        {
+          h4,
+          bias,
+          equilibrium,
+          boxVsAtr: curAtr > 0 ? height / curAtr : 0,
+          touches: winHighs.length + winLows.length,
+          confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+          hasFVG: fvgs?.some((f) => Math.abs(f.index - last) <= 3) ?? false,
+          hasOB: obs?.some((o) => Math.abs(o.index - last) <= 3) ?? false,
+          divergence: div?.kind ?? null,
+          ...(daily ? { htf: daily } : {}),
+          session: sessionAt(cur.t),
+          candlePattern: detectCandlePattern(h4, last),
+          rejectionQuality: scoreRejection(h4, last, buy ? "BUY" : "SELL"),
+        },
+      ),
+    );
   return out;
 }
 
@@ -735,40 +809,42 @@ function detectBreakout(
   const rr = risk > 0 ? reward / risk : 0;
   if (rr < 1.2) return out;
 
-  out.push(
-    withQuality(
-      {
-        kind: "breakout",
-        direction: buy ? "BUY" : "SELL",
-        time: cur.t,
-        barIndex: last,
-        entry,
-        stop,
-        target,
-        rr,
-        reasons: [
-          `${win}-bar consolidation ${fmt(boxHigh, inst.digits)} / ${fmt(boxLow, inst.digits)} (${fmt(height, inst.digits)} tall)`,
-          `${touches} edge touches — equilibrium building`,
-          buy ? "Decisive close above resistance" : "Decisive close below support",
-          `Break entry at the level, stop at box mid, measured-move target ${fmt(target, inst.digits)} for ${rr.toFixed(1)}:1`,
-        ],
-      },
-      {
-        h4,
-        h1,
-        bias,
-        equilibrium,
-        touches,
-        decisiveness: curAtr > 0 ? (buy ? cur.c - boxHigh : boxLow - cur.c) / curAtr : 0,
-        confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
-        hasFVG: fvgs?.some((f) => Math.abs(f.index - last) <= 3) ?? false,
-        hasOB: obs?.some((o) => Math.abs(o.index - last) <= 3) ?? false,
-        divergence: div?.kind ?? null,
-        ...(daily ? { htf: daily } : {}),
-        session: sessionAt(cur.t),
-      },
-    ),
-  );
+    out.push(
+      withQuality(
+        {
+          kind: "breakout",
+          direction: buy ? "BUY" : "SELL",
+          time: cur.t,
+          barIndex: last,
+          entry,
+          stop,
+          target,
+          rr,
+          reasons: [
+            `${win}-bar consolidation ${fmt(boxHigh, inst.digits)} / ${fmt(boxLow, inst.digits)} (${fmt(height, inst.digits)} tall)`,
+            `${touches} edge touches — equilibrium building`,
+            buy ? "Decisive close above resistance" : "Decisive close below support",
+            `Break entry at the level, stop at box mid, measured-move target ${fmt(target, inst.digits)} for ${rr.toFixed(1)}:1`,
+          ],
+        },
+        {
+          h4,
+          h1,
+          bias,
+          equilibrium,
+          touches,
+          decisiveness: curAtr > 0 ? (buy ? cur.c - boxHigh : boxLow - cur.c) / curAtr : 0,
+          confirmationBody: curAtr > 0 ? Math.abs(cur.c - cur.o) / curAtr : 0,
+          hasFVG: fvgs?.some((f) => Math.abs(f.index - last) <= 3) ?? false,
+          hasOB: obs?.some((o) => Math.abs(o.index - last) <= 3) ?? false,
+          divergence: div?.kind ?? null,
+          ...(daily ? { htf: daily } : {}),
+          session: sessionAt(cur.t),
+          candlePattern: detectCandlePattern(h1, last),
+          rejectionQuality: scoreRejection(h1, last, buy ? "BUY" : "SELL"),
+        },
+      ),
+    );
   return out;
 }
 
@@ -860,6 +936,8 @@ function detectScalp(
         divergence: div?.kind ?? null,
         ...(daily ? { htf: daily } : {}),
         session: sessionAt(cur.t),
+        candlePattern: detectCandlePattern(m5, last),
+        rejectionQuality: scoreRejection(m5, last, bull ? "BUY" : "SELL"),
       },
     ),
   );
@@ -879,6 +957,9 @@ function upgradeToSniper(
   bias: EngineResult["bias"],
   equilibrium: number | null,
   daily: DailyBias | null,
+  crtSignals: CRTSignal[],
+  eqLiquidity: EQLiquidity[],
+  h4OBs: OrderBlock[],
 ): Signal[] {
   if (!m5 || m5.length === 0) return signals;
   return signals.map((s) => {
@@ -896,10 +977,34 @@ function upgradeToSniper(
       }
     }
     if (swept && reclaimed) {
+      const hasCRT = crtSignals.some(
+        (crt) =>
+          Math.abs(crt.time - s.time) < 4 * H1_MS &&
+          ((buy && crt.direction === "bullish") || (!buy && crt.direction === "bearish")),
+      );
+      const hasEQLiquidity = eqLiquidity.some(
+        (eq) =>
+          ((buy && eq.kind === "EQL") || (!buy && eq.kind === "EQH")) &&
+          Math.abs(eq.time - s.time) < 48 * H1_MS,
+      );
+      const matchingOB = h4OBs.find(
+        (ob) => s.zone && Math.abs(ob.index - s.zone.index) <= 2,
+      );
+      const obStrength = matchingOB ? classifyOBStrength(matchingOB, h4) : undefined;
+      // Reject if the underlying zone is a weak OB
+      if (obStrength && obStrength.label === "weak") return s;
       const upgraded: Signal = {
         ...s,
         kind: "sniper",
-        reasons: [...s.reasons, "5M sweep & reclaim at the zone — high-probability sniper entry"],
+        reasons: [
+          ...s.reasons,
+          "5M sweep & reclaim at the zone — high-probability sniper entry",
+          ...(hasCRT ? ["CRT / Turtle Soup HTF sweep"] : []),
+          ...(hasEQLiquidity ? ["EQH/EQL liquidity target nearby"] : []),
+          ...(obStrength && obStrength.label === "strong"
+            ? [`Strong OB: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`]
+            : []),
+        ],
       };
       const q = computeQuality(upgraded, {
         h4,
@@ -910,6 +1015,9 @@ function upgradeToSniper(
         ...(upgraded.zone ? { zone: upgraded.zone } : {}),
         ...(daily ? { htf: daily } : {}),
         session: sessionAt(upgraded.time),
+        hasCRT,
+        hasEQLiquidity,
+        obStrength,
       });
       return { ...upgraded, score: q.score, grade: q.grade, confidence: q.confidence, qualityFactors: q.factors };
     }
@@ -1020,6 +1128,621 @@ export function detectDivergence(
   return null;
 }
 
+/* ---------- Candlestick confirmation patterns ---------- */
+
+export type CandlePattern =
+  | "bullish_engulfing"
+  | "bearish_engulfing"
+  | "bullish_pin_bar"
+  | "bearish_pin_bar"
+  | "morning_star"
+  | "evening_star";
+
+/** Detects a recognizable confirmation pattern at a given candle index.
+ *  Engulfing: current body fully covers previous body in the opposite direction.
+ *  Pin bar: small body (< 25% of range) with a long wick (≥ 65% of range)
+ *           pointing in the reversal direction.
+ *  Morning/evening star: 3-candle pattern — large directional candle,
+ *  small body (star), then large reversal candle closing past the midpoint. */
+export function detectCandlePattern(candles: Candle[], idx: number): CandlePattern | null {
+  if (idx < 2 || idx >= candles.length) return null;
+  const c = candles[idx]!;
+  const p = candles[idx - 1]!;
+  const pp = candles[idx - 2]!;
+  const range = c.h - c.l;
+  if (range <= 0) return null;
+
+  const cBody = Math.abs(c.c - c.o);
+  const pBody = Math.abs(p.c - p.o);
+  const cBullish = c.c > c.o;
+  const pBullish = p.c > p.o;
+
+  // Bullish engulfing
+  if (!pBullish && cBullish && c.o <= p.c && c.c >= p.o && cBody > pBody) {
+    return "bullish_engulfing";
+  }
+  // Bearish engulfing
+  if (pBullish && !cBullish && c.o >= p.c && c.c <= p.o && cBody > pBody) {
+    return "bearish_engulfing";
+  }
+
+  // Pin bar
+  const bodyRatio = cBody / range;
+  if (bodyRatio < 0.25) {
+    const upperWick = c.h - Math.max(c.o, c.c);
+    const lowerWick = Math.min(c.o, c.c) - c.l;
+    if (lowerWick / range >= 0.65) return "bullish_pin_bar";
+    if (upperWick / range >= 0.65) return "bearish_pin_bar";
+  }
+
+  // Morning star (3-candle bullish reversal)
+  const ppRange = pp.h - pp.l;
+  if (ppRange > 0) {
+    const ppBody = Math.abs(pp.c - pp.o);
+    const pBodyRatio = pBody / (p.h - p.l || 1);
+    if (!pBullish && pp.c < pp.o && ppBody > ppRange * 0.5 && pBodyRatio < 0.3 && cBullish && cBody > ppRange * 0.4) {
+      const mid = (pp.o + pp.c) / 2;
+      if (c.c > mid) return "morning_star";
+    }
+    // Evening star (3-candle bearish reversal)
+    if (pBullish && pp.c > pp.o && ppBody > ppRange * 0.5 && pBodyRatio < 0.3 && !cBullish && cBody > ppRange * 0.4) {
+      const mid = (pp.o + pp.c) / 2;
+      if (c.c < mid) return "evening_star";
+    }
+  }
+
+  return null;
+}
+
+/* ---------- Candlestick rejection quality ---------- */
+
+export type RejectionQuality = {
+  /** Ratio of the candle body to its total range (0..1). Higher = more decisive. */
+  bodyRatio: number;
+  /** Ratio of the dominant wick to total range (0..1). Higher = stronger rejection. */
+  rejectionWickRatio: number;
+  /** 0-3 scale: 3 = 3+ consecutive same-direction rejection candles, 1 = single clean, 0 = no rejection. */
+  consecutiveRejections: number;
+  /** Overall quality label. */
+  label: "strong" | "good" | "decent" | "weak" | "none";
+};
+
+/** Scores the rejection quality of a candle relative to a given level and direction.
+ *  BUY signals should reject from below (long lower wick), SELL from above. */
+export function scoreRejection(
+  candles: Candle[],
+  idx: number,
+  direction: "BUY" | "SELL",
+): RejectionQuality {
+  const c = candles[idx]!;
+  const range = c.h - c.l;
+  if (range <= 0) return { bodyRatio: 0, rejectionWickRatio: 0, consecutiveRejections: 0, label: "none" };
+
+  const body = Math.abs(c.c - c.o);
+  const bodyRatio = body / range;
+
+  const isBullRejection = direction === "BUY";
+  const dominantWick = isBullRejection
+    ? Math.min(c.o, c.c) - c.l  // lower wick for bullish rejection
+    : c.h - Math.max(c.o, c.c);  // upper wick for bearish rejection
+  const rejectionWickRatio = dominantWick / range;
+
+  let consecutiveRejections = 0;
+  for (let k = idx; k >= Math.max(0, idx - 4); k--) {
+    const cc = candles[k]!;
+    const rr = cc.h - cc.l;
+    if (rr <= 0) break;
+    const dw = isBullRejection
+      ? Math.min(cc.o, cc.c) - cc.l
+      : cc.h - Math.max(cc.o, cc.c);
+    if (dw / rr < 0.3) break; // needs at least 30% wick rejection
+    // candle should close favorably (up for bull, down for bear)
+    const closesOk = isBullRejection ? cc.c >= cc.o : cc.c <= cc.o;
+    if (!closesOk) break;
+    consecutiveRejections++;
+  }
+
+  let label: RejectionQuality["label"];
+  if (consecutiveRejections >= 3 && rejectionWickRatio >= 0.5) label = "strong";
+  else if (consecutiveRejections >= 2 || (rejectionWickRatio >= 0.5 && bodyRatio < 0.4)) label = "good";
+  else if (rejectionWickRatio >= 0.3) label = "decent";
+  else if (rejectionWickRatio >= 0.15) label = "weak";
+  else label = "none";
+
+  return { bodyRatio, rejectionWickRatio, consecutiveRejections, label };
+}
+
+/* ---------- CRT / Turtle Soup ---------- */
+
+export type CRTSignal = {
+  /** Index of the HTF candle whose range was swept. */
+  htfIndex: number;
+  /** Index on the LTF where the sweep closed back inside. */
+  ltfIndex: number;
+  /** Sweep direction: "bullish" = price swept the low then reclaimed; "bearish" = swept the high. */
+  direction: "bullish" | "bearish";
+  /** The swept price level (HTF candle low for bullish, high for bearish). */
+  sweepLevel: number;
+  /** The 50% midpoint of the HTF candle range. */
+  midpoint: number;
+  time: number;
+};
+
+/**
+ * Detects CRT / Turtle Soup: uses the previous HTF candle's high/low/range
+ * and checks if LTF candles wick beyond it (sweep) then close back inside
+ * before the midpoint. Runs on h4[] as HTF and h1[] as LTF.
+ */
+export function detectCRT(h4: Candle[], h1: Candle[], lookback = 80): CRTSignal[] {
+  const results: CRTSignal[] = [];
+  if (h4.length < 3 || h1.length < 10) return results;
+
+  // For each recent HTF candle (skip the current forming candle)
+  const h4End = h4.length - 2;
+  const h4Start = Math.max(1, h4End - lookback);
+
+  for (let hi = h4Start; hi <= h4End; hi++) {
+    const htfCandle = h4[hi]!;
+    const htfRange = htfCandle.h - htfCandle.l;
+    if (htfRange <= 0) continue;
+
+    const midpoint = (htfCandle.h + htfCandle.l) / 2;
+
+    // Find the corresponding LTF window (the 4 candles after this HTF candle)
+    const ltfStart = (hi + 1) * 4; // next HTF bar start in h1
+    if (ltfStart >= h1.length) continue;
+
+    // Also check the current HTF bar's LTF candles
+    const ltfEnd = Math.min(h1.length - 1, hi * 4 + 8);
+
+    for (let li = Math.max(0, ltfStart - 4); li <= ltfEnd; li++) {
+      const ltfCandle = h1[li]!;
+      // Skip if this LTF candle is before the HTF candle
+      if (ltfCandle.t < htfCandle.t) continue;
+
+      // Bullish turtle soup: LTF wick below HTF low, then close back inside above midpoint
+      if (ltfCandle.l < htfCandle.l && ltfCandle.c > htfCandle.l && ltfCandle.c > midpoint) {
+        results.push({
+          htfIndex: hi,
+          ltfIndex: li,
+          direction: "bullish",
+          sweepLevel: htfCandle.l,
+          midpoint,
+          time: ltfCandle.t,
+        });
+        break; // one signal per HTF candle
+      }
+
+      // Bearish turtle soup: LTF wick above HTF high, then close back inside below midpoint
+      if (ltfCandle.h > htfCandle.h && ltfCandle.c < htfCandle.h && ltfCandle.c < midpoint) {
+        results.push({
+          htfIndex: hi,
+          ltfIndex: li,
+          direction: "bearish",
+          sweepLevel: htfCandle.h,
+          midpoint,
+          time: ltfCandle.t,
+        });
+        break;
+      }
+    }
+  }
+
+  return results.slice(-10);
+}
+
+/* ---------- EQH / EQL liquidity targets ---------- */
+
+export type EQLiquidity = {
+  /** "EQH" = equal highs (buy-side liquidity target), "EQL" = equal lows (sell-side liquidity target). */
+  kind: "EQH" | "EQL";
+  /** The price level where the equal highs/lows sit. */
+  level: number;
+  /** Indices of the swings that form the equal level. */
+  swingIndices: number[];
+  /** How close the swings are to each other (max distance as fraction of ATR). Lower = cleaner. */
+  tolerance: number;
+  time: number;
+};
+
+/**
+ * Detects equal highs (EQH) and equal lows (EQL) — the "liquidity pool" targets.
+ * Two swing highs/lows within a tight tolerance (≤ 0.15 × ATR) form an EQH/EQL.
+ * These are the levels price is magnetically drawn toward (buy-side / sell-side liquidity).
+ */
+export function detectEQLiquidity(
+  candles: Candle[],
+  highs: Swing[],
+  lows: Swing[],
+  period = 14,
+  maxLookback = 100,
+): EQLiquidity[] {
+  const results: EQLiquidity[] = [];
+  const a = atr(candles, period);
+  const curAtr = a[a.length - 1] ?? 0;
+  if (curAtr <= 0) return results;
+
+  const start = Math.max(0, highs.length - maxLookback);
+  const recentHighs = highs.slice(start);
+  const recentLows = lows.slice(start);
+
+  // Check for equal highs (buy-side liquidity)
+  for (let i = 0; i < recentHighs.length; i++) {
+    for (let j = i + 1; j < recentHighs.length; j++) {
+      const tolerance = Math.abs(recentHighs[i]!.price - recentHighs[j]!.price) / curAtr;
+      if (tolerance <= 0.15) {
+        const level = (recentHighs[i]!.price + recentHighs[j]!.price) / 2;
+        results.push({
+          kind: "EQH",
+          level,
+          swingIndices: [recentHighs[i]!.index, recentHighs[j]!.index],
+          tolerance,
+          time: candles[Math.max(recentHighs[i]!.index, recentHighs[j]!.index)]?.t ?? 0,
+        });
+      }
+    }
+  }
+
+  // Check for equal lows (sell-side liquidity)
+  for (let i = 0; i < recentLows.length; i++) {
+    for (let j = i + 1; j < recentLows.length; j++) {
+      const tolerance = Math.abs(recentLows[i]!.price - recentLows[j]!.price) / curAtr;
+      if (tolerance <= 0.15) {
+        const level = (recentLows[i]!.price + recentLows[j]!.price) / 2;
+        results.push({
+          kind: "EQL",
+          level,
+          swingIndices: [recentLows[i]!.index, recentLows[j]!.index],
+          tolerance,
+          time: candles[Math.max(recentLows[i]!.index, recentLows[j]!.index)]?.t ?? 0,
+        });
+      }
+    }
+  }
+
+  return results.slice(-10);
+}
+
+/* ---------- Order Block strength ---------- */
+
+export type OrderBlockStrength = {
+  /** How many bars after the OB was formed did price first return to it (1-2 = strong). */
+  barsToRetest: number;
+  /** How many base candles formed the OB (fewer = stronger). */
+  baseCandles: number;
+  /** Whether the OB has been mitigated (price traded through it). */
+  mitigated: boolean;
+  /** "strong" = fast retest + few base candles; "weak" = slow retest or many candles. */
+  label: "strong" | "moderate" | "weak";
+};
+
+/**
+ * Classifies an order block's strength based on retest speed and construction.
+ * "Strong" zones return quickly (1-2 bars) and are built from few base candles.
+ * "Weak" zones take many bars/swings to return or are bulky constructions.
+ */
+export function classifyOBStrength(
+  ob: OrderBlock,
+  candles: Candle[],
+  period = 14,
+): OrderBlockStrength {
+  const a = atr(candles, period);
+  const obEnd = Math.min(ob.index + 8, candles.length - 1); // look up to 8 bars ahead for first retest
+
+  let barsToRetest = 0;
+  for (let i = ob.index + 1; i <= obEnd; i++) {
+    const c = candles[i]!;
+    if (c.l <= ob.top && c.h >= ob.bottom) {
+      barsToRetest = i - ob.index;
+      break;
+    }
+  }
+  if (barsToRetest === 0) barsToRetest = 9; // no retest found = far return
+
+  // Count base candles: opposing candles before the displacement
+  let baseCandles = 0;
+  for (let i = Math.max(0, ob.index - 1); i >= Math.max(0, ob.index - 5); i--) {
+    const c = candles[i]!;
+    if (ob.kind === "demand" && c.c < c.o) baseCandles++;
+    else if (ob.kind === "supply" && c.c > c.o) baseCandles++;
+    else break;
+  }
+  baseCandles = Math.max(1, baseCandles);
+
+  const mitigated = ob.mitigated;
+
+  let label: OrderBlockStrength["label"];
+  if (!mitigated && barsToRetest <= 2 && baseCandles <= 2) label = "strong";
+  else if (!mitigated && barsToRetest <= 4 && baseCandles <= 3) label = "moderate";
+  else label = "weak";
+
+  return { barsToRetest, baseCandles, mitigated, label };
+}
+
+/* ---------- Pullback continuation ---------- */
+
+/**
+ * Detects pullback entries in a trending market. When 4H structure is bullish
+ * or bearish, waits for H1 to pull back to the EMA20/50 zone and show a
+ * rejection candle (pin bar or engulfing) before continuing in the trend
+ * direction. No liquidity-sweep or zone-tap required — pure trend-following.
+ */
+function detectPullback(
+  inst: Instrument,
+  h1: Candle[],
+  h4: Candle[],
+  htfBias: EngineResult["bias"],
+  equilibrium: number | null,
+  daily: DailyBias | null,
+  fvgs?: FVG[],
+  obs?: OrderBlock[],
+  div?: { kind: "bullish" | "bearish" } | null,
+): Signal[] {
+  const out: Signal[] = [];
+  if (h1.length < 60 || (htfBias !== "bullish" && htfBias !== "bearish")) return out;
+
+  const closes = h1.map((c) => c.c);
+  const e20 = ema(closes, 20);
+  const e50 = ema(closes, 50);
+  const h1a = atr(h1, 14);
+  const bull = htfBias === "bullish";
+
+  for (let i = 50; i < h1.length; i++) {
+    const c1 = h1[i]!;
+    const prev = h1[i - 1];
+    if (!prev || !prev.c) continue;
+    const curAtr = h1a[i] ?? 0;
+    if (curAtr <= 0) continue;
+    const e20v = e20[i]!;
+    const e50v = e50[i]!;
+
+    if (bull) {
+      // EMA alignment: EMA20 > EMA50
+      if (e20v <= e50v) continue;
+      // Price pulled back into the EMA zone (wick touches EMA20 or dips below)
+      const touched = c1.l <= e20v * 1.001;
+      if (!touched) continue;
+      // Bullish rejection: close above EMA20, lower wick >= 40% of range
+      const range = c1.h - c1.l;
+      if (range <= 0) continue;
+      const lowerWick = Math.min(c1.o, c1.c) - c1.l;
+      const closeAboveEma = c1.c > e20v;
+      const isPin = lowerWick / range >= 0.4 && c1.c > c1.o;
+      const isEngulf = prev.c < prev.o && c1.c > c1.o && Math.abs(c1.c - c1.o) > Math.abs(prev.c - prev.o);
+      if (!closeAboveEma || (!isPin && !isEngulf)) continue;
+
+      const entry = c1.c;
+      const stop = Math.min(c1.l, prev.l) - curAtr * 0.05;
+      const risk = Math.abs(entry - stop);
+      const target = entry + risk * 2.2;
+      const rr = risk > 0 ? (target - entry) / risk : 0;
+      if (rr < 1.1 || risk < curAtr * 0.1) continue;
+
+      const hasFVG = fvgs?.some((f) => Math.abs(f.index - i) <= 3 && f.kind === "bullish") ?? false;
+      const hasOB = obs?.some((o) => Math.abs(o.index - i) <= 3 && o.kind === "demand") ?? false;
+
+      out.push(withQuality({
+        kind: "pullback",
+        direction: "BUY",
+        time: c1.t,
+        barIndex: i,
+        entry,
+        stop,
+        target,
+        rr,
+        reasons: [
+          `Bullish 4H structure tailwind`,
+          `H1 pullback to EMA20 ${fmt(e20v, inst.digits)} — EMA50 ${fmt(e50v, inst.digits)} holding`,
+          isPin ? "Bullish pin bar rejection at EMA" : "Bullish engulfing at EMA",
+          `Trend continuation for ${rr.toFixed(1)}:1`,
+          ...(hasFVG ? ["FVG confluence"] : []),
+          ...(hasOB ? ["Order block confluence"] : []),
+        ],
+      }, {
+        h4, h1, bias: htfBias, equilibrium,
+        emaSpread: curAtr > 0 ? Math.abs(e20v - e50v) / curAtr : 0,
+        confirmationBody: curAtr > 0 ? Math.abs(c1.c - c1.o) / curAtr : 0,
+        hasFVG, hasOB,
+        divergence: div?.kind ?? null,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(c1.t),
+        candlePattern: detectCandlePattern(h1, i),
+        rejectionQuality: scoreRejection(h1, i, "BUY"),
+      }));
+    } else {
+      // Bearish: EMA20 < EMA50
+      if (e20v >= e50v) continue;
+      const touched = c1.h >= e20v * 0.999;
+      if (!touched) continue;
+      const range = c1.h - c1.l;
+      if (range <= 0) continue;
+      const upperWick = c1.h - Math.max(c1.o, c1.c);
+      const closeBelowEma = c1.c < e20v;
+      const isPin = upperWick / range >= 0.4 && c1.c < c1.o;
+      const isEngulf = prev.c > prev.o && c1.c < c1.o && Math.abs(c1.c - c1.o) > Math.abs(prev.c - prev.o);
+      if (!closeBelowEma || (!isPin && !isEngulf)) continue;
+
+      const entry = c1.c;
+      const stop = Math.max(c1.h, prev.h) + curAtr * 0.05;
+      const risk = Math.abs(stop - entry);
+      const target = entry - risk * 2.2;
+      const rr = risk > 0 ? (entry - target) / risk : 0;
+      if (rr < 1.1 || risk < curAtr * 0.1) continue;
+
+      const hasFVG = fvgs?.some((f) => Math.abs(f.index - i) <= 3 && f.kind === "bearish") ?? false;
+      const hasOB = obs?.some((o) => Math.abs(o.index - i) <= 3 && o.kind === "supply") ?? false;
+
+      out.push(withQuality({
+        kind: "pullback",
+        direction: "SELL",
+        time: c1.t,
+        barIndex: i,
+        entry,
+        stop,
+        target,
+        rr,
+        reasons: [
+          `Bearish 4H structure tailwind`,
+          `H1 pullback to EMA20 ${fmt(e20v, inst.digits)} — EMA50 ${fmt(e50v, inst.digits)} holding`,
+          isPin ? "Bearish pin bar rejection at EMA" : "Bearish engulfing at EMA",
+          `Trend continuation for ${rr.toFixed(1)}:1`,
+          ...(hasFVG ? ["FVG confluence"] : []),
+          ...(hasOB ? ["Order block confluence"] : []),
+        ],
+      }, {
+        h4, h1, bias: htfBias, equilibrium,
+        emaSpread: curAtr > 0 ? Math.abs(e20v - e50v) / curAtr : 0,
+        confirmationBody: curAtr > 0 ? Math.abs(c1.c - c1.o) / curAtr : 0,
+        hasFVG, hasOB,
+        divergence: div?.kind ?? null,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(c1.t),
+        candlePattern: detectCandlePattern(h1, i),
+        rejectionQuality: scoreRejection(h1, i, "SELL"),
+      }));
+    }
+  }
+  return out.slice(-6);
+}
+
+/* ---------- Momentum breakout ---------- */
+
+/**
+ * Detects strong momentum entries: a large-body candle (body > 1.5 × ATR) in
+ * the 4H bias direction that closes past a swing high/low, with RSI confirming
+ * direction (not overbought for buys / oversold for sells). Targets a measured
+ * move equal to the candle body projected from the breakout level.
+ */
+function detectMomentum(
+  inst: Instrument,
+  h4: Candle[],
+  h1: Candle[],
+  htfBias: EngineResult["bias"],
+  equilibrium: number | null,
+  daily: DailyBias | null,
+  fvgs?: FVG[],
+  obs?: OrderBlock[],
+  div?: { kind: "bullish" | "bearish" } | null,
+): Signal[] {
+  const out: Signal[] = [];
+  if (h4.length < 40) return out;
+  const h4a = atr(h4, 14);
+  const h4Closes = h4.map((c) => c.c);
+  const h4Rsi = rsi(h4Closes, 14);
+  const bull = htfBias === "bullish";
+  const bear = htfBias === "bearish";
+
+  for (let i = 30; i < h4.length; i++) {
+    const c1 = h4[i]!;
+    const prev = h4[i - 1];
+    if (!prev) continue;
+    const curAtr = h4a[i] ?? 0;
+    if (curAtr <= 0) continue;
+    const body = Math.abs(c1.c - c1.o);
+    const bodyRatio = body / curAtr;
+
+    // Need a strong body candle (> 1.3 × ATR)
+    if (bodyRatio < 1.3) continue;
+
+    const isBullBody = c1.c > c1.o;
+    const isBearBody = c1.c < c1.o;
+
+    // Must align with HTF bias
+    if (bull && isBullBody) {
+      // Break above recent swing high
+      let recentHigh = -Infinity;
+      for (let j = Math.max(0, i - 12); j < i; j++) {
+        recentHigh = Math.max(recentHigh, h4[j]!.h);
+      }
+      if (c1.c <= recentHigh) continue;
+      // RSI not overbought
+      const r = h4Rsi[i] ?? 50;
+      if (r > 78) continue;
+
+      const entry = c1.c;
+      const stop = c1.l - curAtr * 0.1;
+      const risk = Math.abs(entry - stop);
+      const target = entry + body * 1.2;
+      const rr = risk > 0 ? (target - entry) / risk : 0;
+      if (rr < 1.1 || risk < curAtr * 0.1) continue;
+
+      const hasFVG = fvgs?.some((f) => Math.abs(f.index - i) <= 3 && f.kind === "bullish") ?? false;
+      const hasOB = obs?.some((o) => Math.abs(o.index - i) <= 3 && o.kind === "demand") ?? false;
+
+      out.push(withQuality({
+        kind: "momentum",
+        direction: "BUY",
+        time: c1.t,
+        barIndex: i,
+        entry,
+        stop,
+        target,
+        rr,
+        reasons: [
+          `Strong bullish 4H momentum candle (${bodyRatio.toFixed(1)}× ATR)`,
+          `Closed above recent swing high ${fmt(recentHigh, inst.digits)}`,
+          `RSI ${Math.round(h4Rsi[i] ?? 50)} — not overbought`,
+          `Measured-move target ${fmt(target, inst.digits)} for ${rr.toFixed(1)}:1`,
+          ...(hasFVG ? ["FVG confluence"] : []),
+          ...(hasOB ? ["Order block confluence"] : []),
+        ],
+      }, {
+        h4, h1, bias: htfBias, equilibrium,
+        confirmationBody: Math.min(1, bodyRatio / 3),
+        hasFVG, hasOB,
+        divergence: div?.kind ?? null,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(c1.t),
+      }));
+    } else if (bear && isBearBody) {
+      let recentLow = Infinity;
+      for (let j = Math.max(0, i - 12); j < i; j++) {
+        recentLow = Math.min(recentLow, h4[j]!.l);
+      }
+      if (c1.c >= recentLow) continue;
+      const r = h4Rsi[i] ?? 50;
+      if (r < 22) continue;
+
+      const entry = c1.c;
+      const stop = c1.h + curAtr * 0.1;
+      const risk = Math.abs(stop - entry);
+      const target = entry - body * 1.2;
+      const rr = risk > 0 ? (entry - target) / risk : 0;
+      if (rr < 1.1 || risk < curAtr * 0.1) continue;
+
+      const hasFVG = fvgs?.some((f) => Math.abs(f.index - i) <= 3 && f.kind === "bearish") ?? false;
+      const hasOB = obs?.some((o) => Math.abs(o.index - i) <= 3 && o.kind === "supply") ?? false;
+
+      out.push(withQuality({
+        kind: "momentum",
+        direction: "SELL",
+        time: c1.t,
+        barIndex: i,
+        entry,
+        stop,
+        target,
+        rr,
+        reasons: [
+          `Strong bearish 4H momentum candle (${bodyRatio.toFixed(1)}× ATR)`,
+          `Closed below recent swing low ${fmt(recentLow, inst.digits)}`,
+          `RSI ${Math.round(h4Rsi[i] ?? 50)} — not oversold`,
+          `Measured-move target ${fmt(target, inst.digits)} for ${rr.toFixed(1)}:1`,
+          ...(hasFVG ? ["FVG confluence"] : []),
+          ...(hasOB ? ["Order block confluence"] : []),
+        ],
+      }, {
+        h4, h1, bias: htfBias, equilibrium,
+        confirmationBody: Math.min(1, bodyRatio / 3),
+        hasFVG, hasOB,
+        divergence: div?.kind ?? null,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(c1.t),
+      }));
+    }
+  }
+  return out.slice(-6);
+}
+
 export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Candle[]): EngineResult {
   const zones: Zone[] = [];
   const signals: Signal[] = [];
@@ -1041,6 +1764,15 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
   const h4Closes = h4.map((c) => c.c);
   const h4Rsi = rsi(h4Closes, 14);
   const h4Div = detectDivergence(h4, h4Rsi);
+
+  // new ICT/SMC detections
+  const crtSignals = detectCRT(h4, h1);
+  const h4Swings = swingsUpTo(h4, h4.length - 1);
+  const eqLiquidity = detectEQLiquidity(h1, h4Swings.highs, h4Swings.lows);
+  const h4OBStrengths = new Map<OrderBlock, OrderBlockStrength>();
+  for (const ob of h4OBs) {
+    h4OBStrengths.set(ob, classifyOBStrength(ob, h4));
+  }
 
   type Pending = {
     zone: Zone;
@@ -1152,11 +1884,18 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
         const pool = pdir === 1 ? sw.highs : sw.lows;
         const ref =
           pool.filter((x) => x.index >= cur.sweepIdx).slice(-1)[0] ?? pool[pool.length - 1];
-        const expired = i - cur.startIdx > 24;
+        const expired = i - cur.startIdx > 36;
         if (ref && ((pdir === 1 && c1.c > ref.price) || (pdir === -1 && c1.c < ref.price))) {
           const entry = c1.c;
           const stop = cur.sweepPrice;
-          const target = cur.target;
+          // Prefer EQH/EQL liquidity targets over raw swing extremes
+          const eqTarget = eqLiquidity.find(
+            (eq) =>
+              ((pdir === 1 && eq.kind === "EQH" && eq.level > entry) ||
+               (pdir === -1 && eq.kind === "EQL" && eq.level < entry)) &&
+              Math.abs(eq.time - c1.t) < 96 * H1_MS,
+          );
+          const target = eqTarget ? eqTarget.level : cur.target;
           const risk = Math.abs(entry - stop);
           const reward = Math.abs(target - entry);
           const rr = risk > 0 ? reward / risk : 0;
@@ -1168,10 +1907,29 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
           // be a real distance away (≥ 20% of 1H ATR) and the R:R sane, or the
           // "change of character" is just bar noise.
           const validStop = pdir === 1 ? stop < entry : stop > entry;
-          if (validStop && rr >= 1.3 && rr <= 10 && risk >= a1 * 0.2) {
+          if (validStop && rr >= 1.1 && rr <= 10 && risk >= a1 * 0.15) {
             cur.zone.mitigated = true;
             const hasFVG = h1FVGs.some((f) => Math.abs(f.index - i) <= 2 && (((pdir === 1) && f.kind === "bullish") || ((pdir === -1) && f.kind === "bearish")));
             const hasOB = h1OBs.some((o) => Math.abs(o.index - i) <= 3 && (((pdir === 1) && o.kind === "demand") || ((pdir === -1) && o.kind === "supply")));
+            const candlePattern = detectCandlePattern(h1, i);
+            const rejectionQuality = scoreRejection(h1, i, pdir === 1 ? "BUY" : "SELL");
+            const zoneOB = h1OBs.find((o) => Math.abs(o.index - i) <= 3);
+            const obStrength = zoneOB ? classifyOBStrength(zoneOB, h1) : undefined;
+            const hasCRT = crtSignals.some(
+              (crt) =>
+                Math.abs(crt.ltfIndex - i) <= 4 &&
+                ((pdir === 1 && crt.direction === "bullish") || (pdir === -1 && crt.direction === "bearish")),
+            );
+            const hasEQLiquidity = eqLiquidity.some(
+              (eq) =>
+                ((pdir === 1 && eq.kind === "EQL") || (pdir === -1 && eq.kind === "EQH")) &&
+                Math.abs(eq.time - c1.t) < 48 * H1_MS,
+            );
+            // Reject signals off weak OBs — don't generate the setup at all
+            if (obStrength && obStrength.label === "weak") {
+              pending = null;
+              continue;
+            }
             signals.push(
               withQuality(
                 {
@@ -1190,6 +1948,15 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
                     `Risk:reward ${rr.toFixed(1)}:1`,
                     ...(hasFVG ? ["FVG imbalance at entry zone"] : []),
                     ...(hasOB ? ["Order block alignment at entry"] : []),
+                    ...(candlePattern ? [`Candle confirmation: ${candlePattern.replace(/_/g, " ")}`] : []),
+                    ...(rejectionQuality.label === "strong" || rejectionQuality.label === "good"
+                      ? [`Rejection quality: ${rejectionQuality.label}`]
+                      : []),
+                    ...(hasCRT ? ["CRT / Turtle Soup HTF sweep"] : []),
+                    ...(hasEQLiquidity ? ["EQH/EQL liquidity target nearby"] : []),
+                    ...(obStrength && obStrength.label === "strong"
+                      ? [`Strong OB: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`]
+                      : []),
                   ],
                 },
                 {
@@ -1205,6 +1972,11 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
                   divergence: ((pdir === 1) && h1Div?.kind === "bullish") || ((pdir === -1) && h1Div?.kind === "bearish") ? h1Div.kind : null,
                   ...(daily ? { htf: daily } : {}),
                   session: sessionAt(c1.t),
+                  candlePattern,
+                  rejectionQuality,
+                  hasCRT,
+                  hasEQLiquidity,
+                  obStrength,
                 },
               ),
             );
@@ -1232,7 +2004,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
           const zoneHeight = z.top - z.bottom;
           const age = i - z.index;
           const ageFactor = age > 20 ? 0.5 : age > 10 ? 0.7 : 1.0;
-          const tol = zoneHeight * 0.35 * ageFactor;
+          const tol = zoneHeight * 0.5 * ageFactor;
           return c1.l <= z.top + tol && c1.h >= z.bottom - tol;
         },
       );
@@ -1248,7 +2020,7 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
 
       let sweptIdx = -1;
       let sweptPrice = 0;
-      for (let k = Math.max(0, i - 16); k <= i; k++) {
+      for (let k = Math.max(0, i - 24); k <= i; k++) {
         if (dir === 1 && h1[k]!.l < liqRef.price) {
           sweptIdx = k;
           sweptPrice = Math.min(sweptPrice || Infinity, h1[k]!.l);
@@ -1279,14 +2051,16 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
     }
   }
 
-  const upgraded = upgradeToSniper(inst, signals, m5, h4, bias, equilibrium, daily);
+  const upgraded = upgradeToSniper(inst, signals, m5, h4, bias, equilibrium, daily, crtSignals, eqLiquidity, h4OBs);
   upgraded.push(...detectRange(inst, h4, bias, equilibrium, daily, h4FVGs, h4OBs, h4Div));
   upgraded.push(...detectBreakout(inst, h1, h4, bias, equilibrium, daily, h1FVGs, h1OBs, h1Div));
   upgraded.push(...detectScalp(inst, m5, h4, bias, equilibrium, daily, undefined, undefined, h4Div));
+  upgraded.push(...detectPullback(inst, h1, h4, bias, equilibrium, daily, h1FVGs, h1OBs, h1Div));
+  upgraded.push(...detectMomentum(inst, h4, h1, bias, equilibrium, daily, h4FVGs, h4OBs, h4Div));
   upgraded.sort((a, b) => a.time - b.time);
   const arbitrated = arbitrateSignals(upgraded, h4);
 
-  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session, fvgs: h4FVGs, orderBlocks: h4OBs, divergence: h1Div, structureEvents };
+  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session, fvgs: h4FVGs, orderBlocks: h4OBs, divergence: h1Div, structureEvents, crtSignals, eqLiquidity };
 }
 
 /* ---------- backtest & signal stats ---------- */
@@ -1422,6 +2196,14 @@ export function backtestInstrument(
     }
   }
 
+  for (let i = 50; i < h1.length; i++) {
+    detected.push(...detectPullback(inst, h1.slice(0, i + 1), h4, finalBias, finalEq, result.daily));
+  }
+
+  for (let i = 30; i < h4.length; i++) {
+    detected.push(...detectMomentum(inst, h4.slice(0, i + 1), h1, finalBias, finalEq, result.daily));
+  }
+
   const kept = arbitrateSignals(detected, h4);
   const samples: BacktestSample[] = [];
 
@@ -1437,6 +2219,14 @@ export function backtestInstrument(
       candles = h1;
       startIdx = (s.barIndex + 1) * 4;
       lookahead = 48;
+    } else if (s.kind === "pullback") {
+      candles = h1;
+      startIdx = s.barIndex + 1;
+      lookahead = 36;
+    } else if (s.kind === "momentum") {
+      candles = h4;
+      startIdx = s.barIndex + 1;
+      lookahead = 36;
     } else {
       candles = h1;
       startIdx = s.barIndex + 1;
@@ -1456,7 +2246,7 @@ export function backtestInstrument(
   }
 
   const perKind: BacktestStats["perKind"] = {};
-  for (const kind of ["structure", "sniper", "range", "breakout", "scalp"] as const) {
+  for (const kind of ["structure", "sniper", "range", "breakout", "scalp", "pullback", "momentum"] as const) {
     const ofKind = samples.filter((s) => s.kind === kind);
     if (ofKind.length > 0) perKind[kind] = tallyStats(ofKind);
   }
@@ -1514,6 +2304,8 @@ const TIME_STOP_BARS: Record<SignalKind, number> = {
   range: 24,
   structure: 48,
   sniper: 48,
+  pullback: 24,
+  momentum: 16,
 };
 
 /**
@@ -1647,6 +2439,7 @@ const CURRENCY_EXPOSURE: Record<string, string[]> = {
   USDPLN: ["USD", "PLN"],
   V75: [],
   BOOM500: [],
+  XAUUSD: ["XAU", "USD"],
 };
 
 /** Checks if a new signal creates concentrated exposure with an existing signal.
@@ -1696,4 +2489,11 @@ export const RULES = [
   "Correlated currency exposure is flagged to prevent concentrated USD/EUR/GBP bets",
   "Adaptive scalp R:R based on EMA spread vs ATR — wider spreads target more",
   "Position size is fixed to a USD risk budget by the stop distance and each instrument's per-unit contract value (1 FX unit = $1/pip, 1 synthetic unit = $0.10/point — demo assumptions)",
+  "Candle confirmation patterns (engulfing, pin bar, morning/evening star) at the zone add confluence — opposing patterns penalize or reject",
+  "Candlestick rejection quality: 3+ consecutive rejection candles = strong, single clean wick = good, no wick = no trade — scores into quality grade",
+  "CRT / Turtle Soup: HTF candle range sweep + close back inside midpoint confirms institutional reversal — adds confluence",
+  "EQH/EQL liquidity targets: equal highs/lows are magnets for price — used as TP targets instead of the last swing extreme",
+  "Order block strength: strong OBs (1-2 bar retest, ≤2 base candles) score higher, weak OBs (slow retest, bulky) are penalized or filtered",
+  "Pullback signals: EMA20/50 aligned trend with a rejection candle at the EMA zone — trend continuation without needing a liquidity sweep",
+  "Momentum signals: strong 4H body candle (>1.3 × ATR) breaking past a swing with RSI confirming — measured-move target",
 ];

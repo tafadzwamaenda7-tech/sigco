@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { INSTRUMENTS, type EngineResult } from "@/lib/signal-engine";
+import { INSTRUMENTS, type EngineResult, type Signal } from "@/lib/signal-engine";
 import { useLiveInstruments, type LiveInstrumentData } from "@/lib/live-data";
 import { useTerminalSettings, useFavorites, type TerminalSettings } from "@/lib/terminal-settings";
 import { useSignalToasts } from "@/lib/use-signal-toasts";
@@ -122,6 +122,8 @@ const EMPTY_RESULT: EngineResult = {
   orderBlocks: [],
   divergence: null,
   structureEvents: [],
+  crtSignals: [],
+  eqLiquidity: [],
 };
 
 function makePending(inst: (typeof INSTRUMENTS)[number]): LiveInstrumentData {
@@ -181,6 +183,7 @@ export function Terminal() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [selectedSignal, setSelectedSignal] = useState<Signal | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const isDesktop = useDesktop();
 
@@ -277,6 +280,8 @@ export function Terminal() {
                 inst={inst}
                 livePrice={quote}
                 timeframe={timeframe}
+                selectedSignal={selectedSignal}
+                onSelectSignal={setSelectedSignal}
               />
             </div>
           </main>
@@ -290,6 +295,7 @@ export function Terminal() {
                 data={data}
                 defaultRisk={defaultRisk}
                 onSelect={selectInstrument}
+                onSelectSignal={setSelectedSignal}
                 className="h-full"
               />
             </div>
@@ -317,6 +323,8 @@ export function Terminal() {
               inst={inst}
               livePrice={quote}
               timeframe={timeframe}
+              selectedSignal={selectedSignal}
+              onSelectSignal={setSelectedSignal}
             />
           </div>
           <SignalStrip

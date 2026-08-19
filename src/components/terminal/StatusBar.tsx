@@ -49,7 +49,7 @@ export function StatusBar({
           <button
             type="button"
             onClick={retry}
-            className="ml-auto shrink-0 font-semibold uppercase tracking-wider hover:underline"
+            className="ml-auto shrink-0 rounded border border-border/50 px-2 py-0.5 font-semibold uppercase tracking-wider hover:bg-border/30"
           >
             Retry
           </button>

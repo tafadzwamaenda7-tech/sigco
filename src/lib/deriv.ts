@@ -479,6 +479,11 @@ export class DerivClient {
 
   private scheduleReconnect(): void {
     if (this.reconnectTimer !== null) return;
+    if (this.retries >= 20) {
+      console.warn("deriv reconnect giving up after 20 attempts");
+      this.onStatus?.("disconnected");
+      return;
+    }
     const delay = Math.min(RECONNECT_BASE_MS * 2 ** this.retries, RECONNECT_MAX_MS);
     this.retries += 1;
     this.reconnecting = true;
