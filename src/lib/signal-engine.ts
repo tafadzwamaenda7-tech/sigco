@@ -28,6 +28,19 @@ export type Zone = {
   invalidated: boolean;
 };
 
+export type SignalStrategyStats = {
+  /** Blended win rate (backtest prior + live-tracked outcomes), 0..1. */
+  winRate: number;
+  /** Blended expectancy in R per closed trade. */
+  expectancy: number;
+  /** Total samples behind the estimate (backtest + live). */
+  samples: number;
+  /** Live-tracked closed samples on this instrument. */
+  liveSamples: number;
+  /** Most recent live-resolved signal of this strategy on this instrument. */
+  last?: { time: number; outcome: "win" | "loss"; realizedR: number };
+};
+
 export type Signal = {
   kind: SignalKind;
   direction: "BUY" | "SELL";
@@ -48,6 +61,12 @@ export type Signal = {
   confidence: number;
   /** Human-readable factors behind the grade. */
   qualityFactors: string[];
+  /** Price level at which this setup is expected to trigger/activate. Set by
+   *  the learning overlay (signal-intel); defaults to the entry level. */
+  expectedLevel?: number;
+  /** Past performance of this strategy on this instrument — the "past signal"
+   *  record carried alongside the current setup. */
+  strategyStats?: SignalStrategyStats;
 };
 
 export type Instrument = {
@@ -2103,7 +2122,7 @@ export type BacktestStats = {
  * before stop = win (+rr), stop before target = loss (-1R), otherwise open —
  * reported with the current floating R so open trades still show progress.
  */
-function evaluateForward(
+export function evaluateForward(
   sig: Signal,
   candles: Candle[],
   startIdx: number,

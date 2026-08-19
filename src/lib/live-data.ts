@@ -29,6 +29,7 @@ import {
   type InstrumentData,
 } from "@/lib/signal-engine";
 import { buildUniverse } from "@/lib/instruments";
+import { applyLiveIntelligence, refineResult } from "@/lib/signal-intel";
 import {
   DEFAULT_DERIV_APP_ID,
   DERIV_GRANULARITY,
@@ -98,7 +99,10 @@ function buildSimData(): Record<string, LiveInstrumentData> {
   for (const key of Object.keys(base)) {
     const item = base[key]!;
     const quote = item.h1[item.h1.length - 1]?.c ?? item.inst.base;
-    out[key] = { ...item, feed: "sim", lastTick: 0, quote, bid: quote, ask: quote };
+    // Annotate simulated signals with expected levels + learned edge (no
+    // recording — the live learner only ever learns from real outcomes).
+    const result = refineResult(item.inst.symbol, item.inst, item.result);
+    out[key] = { ...item, result, feed: "sim", lastTick: 0, quote, bid: quote, ask: quote };
   }
   return out;
 }
@@ -121,7 +125,7 @@ function buildSimDataFor(instruments: Instrument[]): Record<string, LiveInstrume
       m1: [],
       m15: [],
       d1: [],
-      result: runEngine(inst, h4, h1),
+      result: refineResult(inst.symbol, inst, runEngine(inst, h4, h1)),
       feed: "sim",
       quote,
       bid: quote,
@@ -401,7 +405,10 @@ export function useLiveInstruments() {
           lastTick: buffer.lastTick,
         },
       );
-      setData((prev) => ({ ...prev, [symbol]: item }));
+      // Learning overlay: resolve + record live outcomes, then refine the
+      // signals' placement/confidence with the learned edge.
+      const result = applyLiveIntelligence(inst.symbol, inst, item.result, buffer.h4, buffer.h1, buffer.m5);
+      setData((prev) => ({ ...prev, [symbol]: result === item.result ? item : { ...item, result } }));
     }
 
     function pushTick(symbol: string, tick: DerivTick): void {

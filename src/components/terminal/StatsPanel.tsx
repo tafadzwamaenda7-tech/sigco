@@ -1,7 +1,8 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { BacktestStats, Instrument, SignalKind } from "@/lib/signal-engine";
 import { backtestInstrument } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
+import { getLiveKindStats, primeBacktestPrior } from "@/lib/signal-intel";
 import { SIGNAL_KIND_META } from "@/components/terminal/primitives";
 
 const KINDS: SignalKind[] = ["structure", "sniper", "range", "breakout", "scalp", "pullback", "momentum"];
@@ -10,10 +11,12 @@ function KindRow({
   label,
   color,
   st,
+  live,
 }: {
   label: string;
   color: string;
   st: NonNullable<BacktestStats["perKind"][SignalKind]>;
+  live?: { n: number; wins: number; winRate: number } | null;
 }) {
   const wr = st.n > 0 ? st.winRate * 100 : 0;
   return (
@@ -49,6 +52,13 @@ function KindRow({
       </td>
       <td className="pl-2 text-right font-mono text-[10px] tabular-nums text-muted-foreground/40">
         {st.n > 0 ? st.avgScore.toFixed(0) : "—"}
+      </td>
+      <td
+        className="pl-2 text-right font-mono text-[10px] tabular-nums"
+        style={{ color: live ? (live.winRate >= 0.5 ? "var(--bull)" : "var(--bear)") : undefined }}
+        title={live ? `${live.wins}/${live.n} wins live-tracked` : "No live-tracked outcomes yet"}
+      >
+        {live ? `${Math.round(live.winRate * 100)}% · ${live.n}` : "—"}
       </td>
     </tr>
   );
