@@ -3,6 +3,27 @@ import type { EngineResult, Instrument, Signal } from "@/lib/signal-engine";
 import { fmtPrice, fmtSignalTime } from "@/lib/format";
 import { SignalGradeBadge, SignalKindBadge, Triangle } from "@/components/terminal/primitives";
 
+function ConfidenceBar({ score, grade }: { score: number; grade: string }) {
+  const color =
+    grade === "A+" ? "#FFE600" : grade === "A" ? "#34D399" : grade === "B" ? "#06B6D4" : "#5A5A66";
+  return (
+    <div className="flex items-center gap-2">
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface/80">
+        <div
+          className="h-full rounded-full transition-all duration-500"
+          style={{
+            width: `${score}%`,
+            background: `linear-gradient(90deg, ${color}80, ${color})`,
+          }}
+        />
+      </div>
+      <span className="font-mono text-[9px] font-bold tabular-nums" style={{ color }}>
+        {score}%
+      </span>
+    </div>
+  );
+}
+
 export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: { s: Signal; inst: Instrument; defaultOpen?: boolean; onSelectSignal?: (signal: Signal | null) => void }) {
   const [open, setOpen] = useState(defaultOpen);
   const buy = s.direction === "BUY";
@@ -14,7 +35,7 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
       <button
         type="button"
         onClick={() => { setOpen((v) => !v); onSelectSignal?.(open ? null : s); }}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-surface/40"
+        className="flex w-full items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface/40"
       >
         {/* Direction badge : the primary visual element */}
         <span
@@ -58,8 +79,13 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
       {/* Expanded details : entry, SL, TP, reasons, ICT confluences */}
       {open && (
         <div className="border-t border-border/30 px-3 pb-3 pt-2 animate-rise">
+          {/* Confidence bar */}
+          <div className="mb-2.5">
+            <ConfidenceBar score={s.score} grade={s.grade} />
+          </div>
+
           {/* Entry / SL / TP row : pill bar */}
-          <div className="mb-2 flex items-center gap-1 rounded-lg bg-surface/60 p-1.5">
+          <div className="mb-2.5 flex items-center gap-1 rounded-lg bg-surface/60 p-1.5">
             {(
               [
                 ["ENTRY", s.entry, tone],
@@ -85,6 +111,20 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
               </span>
             </div>
           </div>
+
+          {/* Quality factors */}
+          {s.qualityFactors.length > 0 && (
+            <div className="mb-2.5 flex flex-wrap gap-1">
+              {s.qualityFactors.map((f) => (
+                <span
+                  key={f}
+                  className="rounded-md border border-border/30 bg-surface/40 px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground/60"
+                >
+                  {f}
+                </span>
+              ))}
+            </div>
+          )}
 
           {/* Reasons */}
           <ul className="space-y-0.5">

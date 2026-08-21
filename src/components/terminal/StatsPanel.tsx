@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { BacktestStats, Instrument, SignalKind } from "@/lib/signal-engine";
 import { backtestInstrument } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
-import { getLiveKindStats, primeBacktestPrior } from "@/lib/signal-intel";
+import { getLiveKindStats, getLiveTotal, primeBacktestPrior } from "@/lib/signal-intel";
 import { SIGNAL_KIND_META } from "@/components/terminal/primitives";
 
 const KINDS: SignalKind[] = ["structure", "sniper", "range", "breakout", "scalp", "pullback", "momentum"];
@@ -78,6 +78,14 @@ function StatsPanelInner({ inst, live }: { inst: Instrument; live?: LiveInstrume
     return cache.current.get(key) ?? null;
   }, [inst, live, feed, nonce]);
 
+  // Feed the offline backtest prior into the live learner so its per-strategy
+  // edge estimates start from the historical record instead of cold neutral.
+  useEffect(() => {
+    if (inst && stats) primeBacktestPrior(inst.symbol, stats);
+  }, [inst, stats]);
+
+  const liveTotal = live ? getLiveTotal(inst.symbol) : { n: 0, wins: 0 };
+
   const kindsPresent = KINDS.filter((k) => stats?.perKind[k]);
 
   return (
@@ -149,6 +157,7 @@ function StatsPanelInner({ inst, live }: { inst: Instrument; live?: LiveInstrume
                   <th className="px-2 text-right font-semibold">EV</th>
                   <th className="px-2 text-right font-semibold">Open</th>
                   <th className="pl-2 text-right font-semibold">Score</th>
+                  <th className="pl-2 text-right font-semibold">Live</th>
                 </tr>
               </thead>
               <tbody>
