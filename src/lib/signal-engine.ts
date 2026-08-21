@@ -385,15 +385,71 @@ export function detectTrend(candles: Candle[]): { bias: EngineResult["bias"]; st
   if (higherHighs && higherLows) bias = "bullish";
   else if (lowerHighs && lowerLows) bias = "bearish";
 
-  // Determine if the market is trending or ranging
   const atrVal = atr(candles, 14)[candles.length - 1] ?? 0;
-  const lastCandle = candles[candles.length - 1]!;
   const range = h1.price - l1.price;
   const isTrending = bias !== "range" && range > atrVal * 2;
 
   const state: TrendState = isTrending ? "trending" : bias === "range" ? "ranging" : bias;
 
   return { bias, state };
+}
+
+/**
+ * Detects demand/supply zones on any candle array.
+ * Scans for breaks of structure and marks the last opposite-color candle
+ * as the zone origin.
+ */
+function detectZones(candles: Candle[]): Zone[] {
+  const zones: Zone[] = [];
+  if (candles.length < 30) return zones;
+
+  let prevBias: EngineResult["bias"] = "range";
+  let prevHigh = 0;
+  let prevLow = Infinity;
+
+  for (let b = 20; b < candles.length; b++) {
+    const { highs, lows } = swingsUpTo(candles, b - 1);
+    if (highs.length < 2 || lows.length < 2) continue;
+
+    const h1a = highs[highs.length - 1]!;
+    const l1a = lows[lows.length - 1]!;
+    const cur = candles[b]!;
+
+    const localBias: EngineResult["bias"] =
+      h1a.price > prevHigh && l1a.price > prevLow ? "bullish" :
+      h1a.price < prevHigh && l1a.price < prevLow ? "bearish" : "range";
+
+    // Invalidate zones price has closed through
+    for (const z of zones) {
+      if (z.invalidated || z.mitigated) continue;
+      const buf = (z.top - z.bottom) * 2.5;
+      if ((z.kind === "demand" && cur.c < z.bottom - buf) || (z.kind === "supply" && cur.c > z.top + buf)) {
+        z.invalidated = true;
+      }
+    }
+
+    // Break of structure -> zone formation
+    if (localBias === "bullish" && cur.c > h1a.price) {
+      for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
+        if (candles[j]!.c < candles[j]!.o) {
+          zones.push({ kind: "demand", top: Math.max(candles[j]!.o, candles[j]!.c), bottom: candles[j]!.l, index: j, time: candles[j]!.t, mitigated: false, invalidated: false });
+          break;
+        }
+      }
+    } else if (localBias === "bearish" && cur.c < l1a.price) {
+      for (let j = b - 1; j >= Math.max(0, b - 12); j--) {
+        if (candles[j]!.c > candles[j]!.o) {
+          zones.push({ kind: "supply", top: candles[j]!.h, bottom: Math.min(candles[j]!.o, candles[j]!.c), index: j, time: candles[j]!.t, mitigated: false, invalidated: false });
+          break;
+        }
+      }
+    }
+
+    prevHigh = h1a.price;
+    prevLow = l1a.price;
+  }
+
+  return zones;
 }
 
 export type TradeSession = "asia" | "london" | "ny" | "overlap" | "londonOpen" | "nyOpen" | "londonClose";
@@ -2351,8 +2407,6 @@ function detectTimeframeSignals(
       ? "confirmed"
       : bias !== "range" ? "counter" : null;
 
-  const confluenceBonus = htfConfluence === "confirmed" ? 12 : htfConfluence === "counter" ? -8 : 0;
-
   // Detect zones, FVGs, OBs on this timeframe
   const zones = detectZones(candles);
   const fvgs = detectFVGs(candles);
@@ -2381,7 +2435,8 @@ function detectTimeframeSignals(
       if (!touched) continue;
 
       const isBull = isDemand;
-      const entry = isBull ? Math.max(c.c, zone.mid) : Math.min(c.c, zone.mid);
+      const zoneMid = (zone.top + zone.bottom) / 2;
+      const entry = isBull ? Math.max(c.c, zoneMid) : Math.min(c.c, zoneMid);
       const stop = isBull ? zone.bottom - atrVal * 0.2 : zone.top + atrVal * 0.2;
       const risk = Math.abs(entry - stop);
       const target = isBull ? entry + risk * 2.0 : entry - risk * 2.0;
