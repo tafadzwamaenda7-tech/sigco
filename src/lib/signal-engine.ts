@@ -67,6 +67,20 @@ export type Signal = {
   /** Past performance of this strategy on this instrument — the "past signal"
    *  record carried alongside the current setup. */
   strategyStats?: SignalStrategyStats;
+  /** Whether this signal has already been triggered (active) or is waiting
+   *  for price to reach the entry (pending). */
+  status?: "active" | "pending";
+  /** The predicted price level where this pending signal will trigger.
+   *  For pending signals, this is the expected entry if price taps the zone. */
+  predictedEntry?: number;
+  /** The predicted stop level for this pending signal. */
+  predictedStop?: number;
+  /** The predicted target for this pending signal. */
+  predictedTarget?: number;
+  /** How close price currently is to the predicted entry (0..1, 0 = far, 1 = at entry). */
+  proximity?: number;
+  /** Estimated time in hours until price is likely to reach the entry. */
+  etaHours?: number;
 };
 
 export type Instrument = {
@@ -258,6 +272,8 @@ export type EngineResult = {
   crtSignals: CRTSignal[];
   /** Equal highs/lows — liquidity targets for TP. */
   eqLiquidity: EQLiquidity[];
+  /** Forward-looking signals: setups predicted to trigger when price reaches a key level. */
+  pendingSignals: Signal[];
 };
 
 function fmt(v: number, digits: number) {
@@ -1762,6 +1778,438 @@ function detectMomentum(
   return out.slice(-6);
 }
 
+/* ========== PENDING / PREDICTIVE SIGNALS ========== */
+
+/**
+ * Predicts signals that WILL form when price reaches a key level — forward-
+ * looking setups waiting for price to come to them. Instead of requiring a
+ * confirmation candle, these identify zones, FVGs, OBs, and liquidity targets
+ * that are likely to produce a signal when tapped.
+ *
+ * Returns pending signals sorted by proximity (closest to current price first).
+ */
+function detectPendingSignals(
+  inst: Instrument,
+  h4: Candle[],
+  h1: Candle[],
+  bias: EngineResult["bias"],
+  equilibrium: number | null,
+  daily: DailyBias | null,
+  zones: Zone[],
+  fvgs: FVG[],
+  obs: OrderBlock[],
+  eqLiquidity: EQLiquidity[],
+): Signal[] {
+  const out: Signal[] = [];
+  if (h4.length < 40 || h1.length < 20) return out;
+
+  const lastH1 = h1[h1.length - 1]!;
+  const currentPrice = lastH1.c;
+  const h1AtrVal = atr(h1, 14)[h1.length - 1] ?? 0;
+  const h4AtrVal = atr(h4, 14)[h4.length - 1] ?? 0;
+  if (h1AtrVal <= 0) return out;
+
+  const bull = bias === "bullish";
+  const bear = bias === "bearish";
+
+  /* ── 1. Zone-based pending signals ── */
+  for (const zone of zones) {
+    if (zone.mitigated || zone.invalidated) continue;
+    const isDemand = zone.kind === "demand";
+    const isSupply = zone.kind === "supply";
+
+    if (bull && !isDemand) continue;
+    if (bear && !isSupply) continue;
+
+    const zoneMid = (zone.top + zone.bottom) / 2;
+
+    if (isDemand && currentPrice > zone.top) {
+      const predictedEntry = zoneMid;
+      const predictedStop = zone.bottom - h4AtrVal * 0.3;
+      const risk = predictedEntry - predictedStop;
+      const target = predictedEntry + risk * 2.0;
+      const rr = risk > 0 ? (target - predictedEntry) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const distance = currentPrice - zoneMid;
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 5)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
+      const kind = detectPredictedKind(zone, h4, h1, "demand");
+
+      out.push(withQuality({
+        kind,
+        direction: "BUY",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        zone,
+        reasons: [
+          `Pending demand zone ${fmt(zone.top, inst.digits)} / ${fmt(zone.bottom, inst.digits)}`,
+          `Price ${fmt(currentPrice, inst.digits)} — expected to retrace ${fmt(distance, inst.digits)} to zone`,
+          `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+          `Zone formed ${h4.length - 1 - zone.index} bars ago — unmitigated`,
+          ...(daily ? [`Daily ${daily.trend} trend ${daily.strength >= 0.55 ? "confirms" : "weakens"} the setup`] : []),
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        zone,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+      }));
+    } else if (isSupply && currentPrice < zone.bottom) {
+      const predictedEntry = zoneMid;
+      const predictedStop = zone.top + h4AtrVal * 0.3;
+      const risk = predictedStop - predictedEntry;
+      const target = predictedEntry - risk * 2.0;
+      const rr = risk > 0 ? (predictedEntry - target) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const distance = zoneMid - currentPrice;
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 5)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
+      const kind = detectPredictedKind(zone, h4, h1, "supply");
+
+      out.push(withQuality({
+        kind,
+        direction: "SELL",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        zone,
+        reasons: [
+          `Pending supply zone ${fmt(zone.top, inst.digits)} / ${fmt(zone.bottom, inst.digits)}`,
+          `Price ${fmt(currentPrice, inst.digits)} — expected to rally ${fmt(distance, inst.digits)} to zone`,
+          `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+          `Zone formed ${h4.length - 1 - zone.index} bars ago — unmitigated`,
+          ...(daily ? [`Daily ${daily.trend} trend ${daily.strength >= 0.55 ? "confirms" : "weakens"} the setup`] : []),
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        zone,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+      }));
+    }
+  }
+
+  /* ── 2. FVG fill predictions ── */
+  for (const fvg of fvgs.slice(-8)) {
+    const fvgMid = (fvg.top + fvg.bottom) / 2;
+    const fvgHeight = fvg.top - fvg.bottom;
+
+    if (fvg.kind === "bullish" && currentPrice > fvg.top) {
+      const distance = currentPrice - fvgMid;
+      if (distance > h4AtrVal * 3) continue;
+
+      const predictedEntry = fvgMid;
+      const predictedStop = fvg.bottom - h1AtrVal * 0.3;
+      const risk = predictedEntry - predictedStop;
+      const target = predictedEntry + risk * 1.8;
+      const rr = risk > 0 ? (target - predictedEntry) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 3)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.4) : 12;
+      const kind: SignalKind = fvgHeight > h4AtrVal * 0.5 ? "structure" : "scalp";
+
+      out.push(withQuality({
+        kind,
+        direction: "BUY",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        reasons: [
+          `Unfilled bullish FVG ${fmt(fvg.top, inst.digits)} / ${fmt(fvg.bottom, inst.digits)}`,
+          `Price expected to retrace ${fmt(distance, inst.digits)} to fill the gap`,
+          `Predicted entry at midpoint ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+          `FVG fill is high-probability — price usually returns to close gaps`,
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+        hasFVG: true,
+      }));
+    }
+
+    if (fvg.kind === "bearish" && currentPrice < fvg.bottom) {
+      const distance = fvgMid - currentPrice;
+      if (distance > h4AtrVal * 3) continue;
+
+      const predictedEntry = fvgMid;
+      const predictedStop = fvg.top + h1AtrVal * 0.3;
+      const risk = predictedStop - predictedEntry;
+      const target = predictedEntry - risk * 1.8;
+      const rr = risk > 0 ? (predictedEntry - target) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 3)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.4) : 12;
+      const kind: SignalKind = fvgHeight > h4AtrVal * 0.5 ? "structure" : "scalp";
+
+      out.push(withQuality({
+        kind,
+        direction: "SELL",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        reasons: [
+          `Unfilled bearish FVG ${fmt(fvg.top, inst.digits)} / ${fmt(fvg.bottom, inst.digits)}`,
+          `Price expected to rally ${fmt(distance, inst.digits)} to fill the gap`,
+          `Predicted entry at midpoint ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+          `FVG fill is high-probability — price usually returns to close gaps`,
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+        hasFVG: true,
+      }));
+    }
+  }
+
+  /* ── 3. Order Block retest predictions ── */
+  for (const ob of obs.slice(-6)) {
+    if (ob.mitigated) continue;
+    const isDemand = ob.kind === "demand";
+    const isSupply = ob.kind === "supply";
+
+    if (isDemand && currentPrice > ob.top) {
+      const distance = currentPrice - ob.top;
+      if (distance > h4AtrVal * 4) continue;
+
+      const obStrength = classifyOBStrength(ob, h4);
+      if (obStrength.label === "weak") continue;
+
+      const predictedEntry = (ob.top + ob.bottom) / 2;
+      const predictedStop = ob.bottom - h4AtrVal * 0.2;
+      const risk = predictedEntry - predictedStop;
+      const target = predictedEntry + risk * 2.2;
+      const rr = risk > 0 ? (target - predictedEntry) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
+
+      out.push(withQuality({
+        kind: "structure",
+        direction: "BUY",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        reasons: [
+          `Untested ${obStrength.label} demand OB ${fmt(ob.top, inst.digits)} / ${fmt(ob.bottom, inst.digits)}`,
+          `Price ${fmt(currentPrice, inst.digits)} — expected to retrace ${fmt(distance, inst.digits)} to OB`,
+          `OB strength: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`,
+          `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+        hasOB: true,
+        obStrength,
+      }));
+    } else if (isSupply && currentPrice < ob.bottom) {
+      const distance = ob.bottom - currentPrice;
+      if (distance > h4AtrVal * 4) continue;
+
+      const obStrength = classifyOBStrength(ob, h4);
+      if (obStrength.label === "weak") continue;
+
+      const predictedEntry = (ob.top + ob.bottom) / 2;
+      const predictedStop = ob.top + h4AtrVal * 0.2;
+      const risk = predictedStop - predictedEntry;
+      const target = predictedEntry - risk * 2.2;
+      const rr = risk > 0 ? (predictedEntry - target) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
+
+      out.push(withQuality({
+        kind: "structure",
+        direction: "SELL",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        reasons: [
+          `Untested ${obStrength.label} supply OB ${fmt(ob.top, inst.digits)} / ${fmt(ob.bottom, inst.digits)}`,
+          `Price ${fmt(currentPrice, inst.digits)} — expected to rally ${fmt(distance, inst.digits)} to OB`,
+          `OB strength: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`,
+          `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+        hasOB: true,
+        obStrength,
+      }));
+    }
+  }
+
+  /* ── 4. EQH/EQL liquidity grab predictions ── */
+  for (const eq of eqLiquidity.slice(-6)) {
+    const distance = Math.abs(currentPrice - eq.level);
+    if (distance > h4AtrVal * 4) continue;
+
+    const isEQH = eq.kind === "EQH";
+    const isEQL = eq.kind === "EQL";
+
+    if (isEQH && currentPrice < eq.level) {
+      const predictedEntry = eq.level;
+      const predictedStop = eq.level + h1AtrVal * 0.5;
+      const risk = predictedStop - predictedEntry;
+      const target = predictedEntry - risk * 2.0;
+      const rr = risk > 0 ? (predictedEntry - target) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.6) : 18;
+
+      out.push(withQuality({
+        kind: "structure",
+        direction: "SELL",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        reasons: [
+          `EQH liquidity pool at ${fmt(eq.level, inst.digits)} — buy-side liquidity`,
+          `Price expected to sweep above ${fmt(eq.level, inst.digits)} then reverse`,
+          `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+          `Liquidity grab is institutional — stop-hunt before the real move`,
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+        hasEQLiquidity: true,
+      }));
+    }
+
+    if (isEQL && currentPrice > eq.level) {
+      const predictedEntry = eq.level;
+      const predictedStop = eq.level - h1AtrVal * 0.5;
+      const risk = predictedEntry - predictedStop;
+      const target = predictedEntry + risk * 2.0;
+      const rr = risk > 0 ? (target - predictedEntry) / risk : 0;
+      if (rr < 1.2) continue;
+
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
+      const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.6) : 18;
+
+      out.push(withQuality({
+        kind: "structure",
+        direction: "BUY",
+        time: lastH1.t,
+        barIndex: h1.length - 1,
+        entry: predictedEntry,
+        stop: predictedStop,
+        target,
+        rr,
+        status: "pending",
+        predictedEntry,
+        predictedStop,
+        predictedTarget: target,
+        proximity,
+        etaHours,
+        reasons: [
+          `Sell-side liquidity pool (EQL) at ${fmt(eq.level, inst.digits)}`,
+          `Price ${fmt(currentPrice, inst.digits)} — expected to sweep ${fmt(distance, inst.digits)} to EQL`,
+          `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
+          `Liquidity grab is institutional — stop-hunt before the real move`,
+        ],
+      }, {
+        h4, h1, bias, equilibrium,
+        ...(daily ? { htf: daily } : {}),
+        session: sessionAt(lastH1.t),
+        hasEQLiquidity: true,
+      }));
+    }
+  }
+
+  return out
+    .sort((a, b) => (b.proximity ?? 0) - (a.proximity ?? 0))
+    .slice(0, 10);
+}
+
+function detectPredictedKind(
+  zone: Zone,
+  h4: Candle[],
+  h1: Candle[],
+  _zoneKind: "demand" | "supply",
+): SignalKind {
+  const zoneHeight = zone.top - zone.bottom;
+  const h4AtrVal = atr(h4, 14)[h4.length - 1] ?? 0;
+  if (zoneHeight < h4AtrVal * 0.5 && h4.length - 1 - zone.index <= 6) return "sniper";
+  if (zoneHeight > h4AtrVal * 1.5) return "structure";
+  return "structure";
+}
+
 export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Candle[]): EngineResult {
   const zones: Zone[] = [];
   const signals: Signal[] = [];
@@ -2079,7 +2527,9 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
   upgraded.sort((a, b) => a.time - b.time);
   const arbitrated = arbitrateSignals(upgraded, h4);
 
-  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session, fvgs: h4FVGs, orderBlocks: h4OBs, divergence: h1Div, structureEvents, crtSignals, eqLiquidity };
+  const pendingSignals = detectPendingSignals(inst, h4, h1, bias, equilibrium, daily, zones, h1FVGs, h1OBs, eqLiquidity);
+
+  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session, fvgs: h4FVGs, orderBlocks: h4OBs, divergence: h1Div, structureEvents, crtSignals, eqLiquidity, pendingSignals };
 }
 
 /* ---------- backtest & signal stats ---------- */

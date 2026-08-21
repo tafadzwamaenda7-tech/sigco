@@ -282,6 +282,20 @@ function CandlestickChart({
     });
   }, [result.signals, start, slice.length, tsIndex]);
 
+  /* ── pending signal pins (forward-looking) ── */
+  const pendingPins = useMemo(() => {
+    return result.pendingSignals.map((s) => {
+      const lastBar = slice[slice.length - 1];
+      if (!lastBar) return { ...s, _px: 0, _py: 0, _visible: false };
+      const px = plotW - 30;
+      const buy = s.direction === "BUY";
+      const entry = s.predictedEntry ?? s.entry;
+      const rawPy = buy ? y(entry) - 14 : y(entry) + 14;
+      const py = clamp(rawPy, PAD_T + 10, size.h - 30);
+      return { ...s, _px: px, _py: py, _visible: true };
+    });
+  }, [result.pendingSignals, slice.length, plotW, y, size.h]);
+
   /* ── hover ── */
   const svgRef = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<Hover | null>(null);
@@ -861,6 +875,54 @@ function CandlestickChart({
                     <>
                       <rect x={chipX} y={chipY} width={chipW} height={13} rx={3} fill={C.panel} stroke={col} strokeWidth={0.7} />
                       <text x={chipX + chipW / 2} y={chipY + 10} fontSize={7} fontWeight={700} textAnchor="middle" className="font-mono" fill={col}>{s.rr.toFixed(1)}R</text>
+                    </>
+                  );
+                })()}
+              </g>
+            );
+          })}
+
+          {/* LAYER 4b : Pending signal pins (dashed, dimmer) */}
+          {pendingPins.map((s) => {
+            const buy = s.direction === "BUY";
+            const col = buy ? GREEN : RED;
+            const dimCol = `color-mix(in srgb, ${col} 55%, transparent)`;
+            const text = buy ? "PENDING BUY" : "PENDING SELL";
+            const textW = text.length * 5.5 + 12;
+            const textX = clamp(s._px - textW / 2, 2, plotW - textW - 2);
+            const textY = buy ? s._py - 18 : s._py + 12;
+
+            return (
+              <g
+                key={`pending-${s.time}`}
+                style={{ cursor: "pointer" }}
+                onClick={(e) => { e.stopPropagation(); onSelectSignal?.(selectedSignal?.time === s.time ? null : s); }}
+                opacity={selectedSignal && selectedSignal.time !== s.time ? 0.15 : 0.7}
+              >
+                {/* Dashed predicted entry line */}
+                <line x1={0} x2={plotW} y1={s._py} y2={s._py} stroke={col} strokeWidth={0.6} strokeDasharray="4 4" strokeOpacity={0.3} />
+                {/* Dashed triangle */}
+                <path
+                  d={buy ? `M ${s._px} ${s._py - 10} L ${s._px - 6} ${s._py} L ${s._px + 6} ${s._py} Z` : `M ${s._px} ${s._py + 10} L ${s._px - 6} ${s._py} L ${s._px + 6} ${s._py} Z`}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={1.2}
+                  strokeDasharray="3 2"
+                  strokeOpacity={0.6}
+                />
+                {/* Label background */}
+                <rect x={textX} y={textY - 7} width={textW} height={14} rx={3} fill={C.panel} stroke={col} strokeWidth={0.5} strokeDasharray="3 2" strokeOpacity={0.4} />
+                <text x={textX + textW / 2} y={textY + 4} fontSize={7.5} fontWeight={700} textAnchor="middle" fill={dimCol} className="font-mono">{text}</text>
+                {/* Proximity chip */}
+                {s.proximity != null && s.proximity > 0 && (() => {
+                  const pct = Math.round(s.proximity * 100);
+                  const chipW = 28;
+                  const chipX = clamp(s._px - chipW / 2, 0, plotW - chipW);
+                  const chipY = buy ? textY - 16 : textY + 12;
+                  return (
+                    <>
+                      <rect x={chipX} y={chipY} width={chipW} height={10} rx={2} fill={C.panel} stroke={col} strokeWidth={0.4} strokeOpacity={0.3} />
+                      <text x={chipX + chipW / 2} y={chipY + 7.5} fontSize={6} fontWeight={600} textAnchor="middle" className="font-mono" fill={dimCol}>{pct}%</text>
                     </>
                   );
                 })()}

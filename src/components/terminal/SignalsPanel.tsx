@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import type { EngineResult, Instrument, Signal } from "@/lib/signal-engine";
 import { fmtPrice, fmtSignalTime } from "@/lib/format";
-import { SignalGradeBadge, SignalKindBadge, Triangle } from "@/components/terminal/primitives";
+import { SignalGradeBadge, SignalKindBadge, Triangle, PendingSignalBadge, ProximityBar, EtaBadge } from "@/components/terminal/primitives";
 
 function ConfidenceBar({ score, grade }: { score: number; grade: string }) {
   const color =
@@ -28,9 +28,10 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
   const [open, setOpen] = useState(defaultOpen);
   const buy = s.direction === "BUY";
   const tone = buy ? "var(--neon)" : "var(--purple-accent)";
+  const isPending = s.status === "pending";
 
   return (
-    <article className="overflow-hidden rounded-lg border border-border/40 bg-card/80 backdrop-blur-sm">
+    <article className={`overflow-hidden rounded-lg border border-border/40 bg-card/80 backdrop-blur-sm ${isPending ? "border-dashed" : ""}`}>
       {/* Compact header : always visible */}
       <button
         type="button"
@@ -41,23 +42,38 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
         <span
           className="flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] font-black uppercase tracking-wider"
           style={{
-            color: tone,
-            background: `color-mix(in srgb, ${tone} 12%, transparent)`,
-            boxShadow: `0 0 12px color-mix(in srgb, ${tone} 15%, transparent)`,
+            color: isPending ? `color-mix(in srgb, ${tone} 60%, transparent)` : tone,
+            background: `color-mix(in srgb, ${tone} ${isPending ? "5%" : "12%"}, transparent)`,
+            boxShadow: isPending ? "none" : `0 0 12px color-mix(in srgb, ${tone} 15%, transparent)`,
           }}
         >
           <Triangle dir={buy ? "up" : "down"} color={tone} size={8} />
           {s.direction}
         </span>
 
-        <SignalKindBadge kind={s.kind} />
-        <SignalGradeBadge grade={s.grade} score={s.score} />
+        {isPending ? (
+          <PendingSignalBadge proximity={s.proximity} />
+        ) : (
+          <>
+            <SignalKindBadge kind={s.kind} />
+            <SignalGradeBadge grade={s.grade} score={s.score} />
+          </>
+        )}
 
         <div className="flex-1" />
 
-        <span className="font-mono text-[10px] font-semibold tabular-nums" style={{ color: tone }}>
-          {s.rr.toFixed(1)}:1
-        </span>
+        {isPending ? (
+          <div className="flex items-center gap-2">
+            <EtaBadge etaHours={s.etaHours} />
+            <span className="font-mono text-[10px] font-semibold tabular-nums" style={{ color: `color-mix(in srgb, ${tone} 60%, transparent)` }}>
+              {s.rr.toFixed(1)}:1
+            </span>
+          </div>
+        ) : (
+          <span className="font-mono text-[10px] font-semibold tabular-nums" style={{ color: tone }}>
+            {s.rr.toFixed(1)}:1
+          </span>
+        )}
 
         <span className="font-mono text-[9px] text-muted-foreground/30">
           {fmtSignalTime(s.time)}
@@ -79,6 +95,21 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
       {/* Expanded details : entry, SL, TP, reasons, ICT confluences */}
       {open && (
         <div className="border-t border-border/30 px-3 pb-3 pt-2 animate-rise">
+          {/* Pending signal proximity bar */}
+          {isPending && (
+            <div className="mb-2.5">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-muted-foreground/50">
+                  Proximity to Entry
+                </span>
+                <span className="font-mono text-[9px] font-bold tabular-nums" style={{ color: "var(--neon)" }}>
+                  {Math.round((s.proximity ?? 0) * 100)}%
+                </span>
+              </div>
+              <ProximityBar proximity={s.proximity} />
+            </div>
+          )}
+
           {/* Confidence bar */}
           <div className="mb-2.5">
             <ConfidenceBar score={s.score} grade={s.grade} />
@@ -88,9 +119,9 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
           <div className="mb-2.5 flex items-center gap-1 rounded-lg bg-surface/60 p-1.5">
             {(
               [
-                ["ENTRY", s.entry, tone],
-                ["SL", s.stop, "#F87171"],
-                ["TP", s.target, "#34D399"],
+                ["ENTRY", isPending ? (s.predictedEntry ?? s.entry) : s.entry, tone],
+                ["SL", isPending ? (s.predictedStop ?? s.stop) : s.stop, "#F87171"],
+                ["TP", isPending ? (s.predictedTarget ?? s.target) : s.target, "#34D399"],
               ] as const
             ).map(([label, price, col]) => (
               <div key={label} className="flex flex-1 flex-col items-center gap-0.5">
@@ -143,6 +174,7 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
 
 function SignalsPanelInner({ inst, result, onSelectSignal }: { inst: Instrument; result: EngineResult; onSelectSignal?: (signal: Signal | null) => void }) {
   const sigs = result.signals;
+  const pendingSigs = result.pendingSignals.filter((p) => p.status === "pending");
   return (
     <section className="flex min-h-0 flex-col">
       <header className="flex shrink-0 items-center justify-between border-b border-border/30 pb-2">
@@ -158,7 +190,7 @@ function SignalsPanelInner({ inst, result, onSelectSignal }: { inst: Instrument;
         </span>
       </header>
       <div className="min-h-0 space-y-1.5 overflow-y-auto pt-2.5">
-        {sigs.length === 0 ? (
+        {sigs.length === 0 && pendingSigs.length === 0 ? (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border/30 p-6 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-surface/60">
               <span className="font-mono text-lg text-muted-foreground/20">0</span>
@@ -171,10 +203,31 @@ function SignalsPanelInner({ inst, result, onSelectSignal }: { inst: Instrument;
             </div>
           </div>
         ) : (
-          sigs
-            .slice()
-            .reverse()
-            .map((s) => <SignalTicket key={s.time} s={s} inst={inst} onSelectSignal={onSelectSignal} />)
+          <>
+            {sigs
+              .slice()
+              .reverse()
+              .map((s) => <SignalTicket key={s.time} s={s} inst={inst} onSelectSignal={onSelectSignal} />)}
+            
+            {pendingSigs.length > 0 && (
+              <>
+                <div className="flex items-center gap-2 pt-2">
+                  <div className="h-px flex-1 bg-border/30" />
+                  <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-muted-foreground/40">
+                    Pending Setups
+                  </span>
+                  <span className="rounded-md border border-dashed border-border/40 bg-surface/60 px-1.5 font-mono text-[10px] font-bold text-foreground/40">
+                    {pendingSigs.length}
+                  </span>
+                  <div className="h-px flex-1 bg-border/30" />
+                </div>
+                {pendingSigs
+                  .slice()
+                  .sort((a, b) => (b.proximity ?? 0) - (a.proximity ?? 0))
+                  .map((s) => <SignalTicket key={`pending-${s.time}`} s={s} inst={inst} onSelectSignal={onSelectSignal} />)}
+              </>
+            )}
+          </>
         )}
       </div>
     </section>

@@ -73,6 +73,61 @@ export function SignalGradeBadge({
   );
 }
 
+export function PendingSignalBadge({ proximity }: { proximity?: number }) {
+  const pct = Math.round((proximity ?? 0) * 100);
+  const pulseColor = pct > 80 ? "#22c55e" : pct > 50 ? "#eab308" : "#94a3b8";
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border border-dashed px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider"
+      style={{
+        color: pulseColor,
+        borderColor: `color-mix(in srgb, ${pulseColor} 30%, transparent)`,
+        background: `color-mix(in srgb, ${pulseColor} 8%, transparent)`,
+      }}
+    >
+      <span
+        className="inline-block h-1.5 w-1.5 rounded-full"
+        style={{
+          background: pulseColor,
+          animation: pct > 50 ? "pending-pulse 1.2s ease-in-out infinite" : "pending-pulse 2s ease-in-out infinite",
+        }}
+      />
+      PENDING {pct > 0 ? `${pct}%` : ""}
+    </span>
+  );
+}
+
+export function ProximityBar({ proximity }: { proximity?: number }) {
+  const pct = Math.round((proximity ?? 0) * 100);
+  const barColor = pct > 80 ? "#22c55e" : pct > 50 ? "#eab308" : "#94a3b8";
+  return (
+    <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted/30">
+      <div
+        className="absolute inset-y-0 left-0 rounded-full transition-all duration-500"
+        style={{
+          width: `${pct}%`,
+          background: `linear-gradient(90deg, color-mix(in srgb, ${barColor} 40%, transparent), ${barColor})`,
+          boxShadow: pct > 50 ? `0 0 6px ${barColor}40` : "none",
+        }}
+      />
+    </div>
+  );
+}
+
+export function EtaBadge({ etaHours }: { etaHours?: number }) {
+  if (etaHours == null || etaHours <= 0) return <span className="text-[10px] text-muted-foreground font-mono">NOW</span>;
+  const label = etaHours < 1 ? `${Math.round(etaHours * 60)}m` : `${etaHours.toFixed(1)}h`;
+  return (
+    <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-muted-foreground/70">
+      <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+        <circle cx="12" cy="12" r="10" />
+        <polyline points="12 6 12 12 16 14" />
+      </svg>
+      {label}
+    </span>
+  );
+}
+
 export function SegmentedControl<T extends string>({
   value,
   onChange,
