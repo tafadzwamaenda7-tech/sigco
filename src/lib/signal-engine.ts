@@ -1781,12 +1781,14 @@ function detectMomentum(
 /* ========== PENDING / PREDICTIVE SIGNALS ========== */
 
 /**
- * Predicts signals that WILL form when price reaches a key level — forward-
- * looking setups waiting for price to come to them. Instead of requiring a
- * confirmation candle, these identify zones, FVGs, OBs, and liquidity targets
- * that are likely to produce a signal when tapped.
+ * Predicts the NEXT entry closest to current price — forward-looking setups
+ * waiting for price to come to them. Prioritizes:
  *
- * Returns pending signals sorted by proximity (closest to current price first).
+ *   1. Proximity to current price (closest first)
+ *   2. HTF confluence (Daily trend alignment = strong boost)
+ *   3. R:R quality (higher is better)
+ *
+ * Only returns the top 5 highest-quality pending setups to avoid noise.
  */
 function detectPendingSignals(
   inst: Instrument,
@@ -1800,30 +1802,50 @@ function detectPendingSignals(
   obs: OrderBlock[],
   eqLiquidity: EQLiquidity[],
 ): Signal[] {
-  const out: Signal[] = [];
-  if (h4.length < 40 || h1.length < 20) return out;
+  const candidates: { signal: Signal; rankScore: number }[] = [];
+  if (h4.length < 40 || h1.length < 20) return [];
 
   const lastH1 = h1[h1.length - 1]!;
   const currentPrice = lastH1.c;
   const h1AtrVal = atr(h1, 14)[h1.length - 1] ?? 0;
   const h4AtrVal = atr(h4, 14)[h4.length - 1] ?? 0;
-  if (h1AtrVal <= 0) return out;
+  if (h1AtrVal <= 0) return [];
 
   const bull = bias === "bullish";
   const bear = bias === "bearish";
+  const dailyTrend = daily?.trend ?? null;
+  const dailyStrong = (daily?.strength ?? 0) >= 0.55;
 
-  /* ── 1. Zone-based pending signals ── */
-  for (const zone of zones) {
-    if (zone.mitigated || zone.invalidated) continue;
+  function htfConfluence(dir: "BUY" | "SELL"): number {
+    if (!dailyTrend) return 0;
+    const aligned = (dir === "BUY" && dailyTrend === "bullish") || (dir === "SELL" && dailyTrend === "bearish");
+    if (!aligned) return -0.15;
+    return dailyStrong ? 0.25 : 0.10;
+  }
+
+  function pushCandidate(sig: Signal) {
+    const proximity = sig.proximity ?? 0;
+    const htfBonus = htfConfluence(sig.direction);
+    const rrBonus = Math.min(sig.rr / 5, 0.2);
+    const rankScore = proximity + htfBonus + rrBonus;
+    candidates.push({ signal: sig, rankScore });
+  }
+
+  /* ── 1. Zone-based pending signals (closest zones first) ── */
+  const sortedZones = [...zones]
+    .filter((z) => !z.mitigated && !z.invalidated)
+    .sort((a, b) => {
+      const distA = Math.abs(currentPrice - (a.top + a.bottom) / 2);
+      const distB = Math.abs(currentPrice - (b.top + b.bottom) / 2);
+      return distA - distB;
+    });
+
+  for (const zone of sortedZones.slice(0, 8)) {
     const isDemand = zone.kind === "demand";
     const isSupply = zone.kind === "supply";
-
-    if (bull && !isDemand) continue;
-    if (bear && !isSupply) continue;
-
     const zoneMid = (zone.top + zone.bottom) / 2;
 
-    if (isDemand && currentPrice > zone.top) {
+    if (isDemand && currentPrice > zone.top && (bias === "range" || bull)) {
       const predictedEntry = zoneMid;
       const predictedStop = zone.bottom - h4AtrVal * 0.3;
       const risk = predictedEntry - predictedStop;
@@ -1832,11 +1854,12 @@ function detectPendingSignals(
       if (rr < 1.2) continue;
 
       const distance = currentPrice - zoneMid;
-      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 5)));
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
       const kind = detectPredictedKind(zone, h4, h1, "demand");
+      const htfAlign = dailyTrend === "bullish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind,
         direction: "BUY",
         time: lastH1.t,
@@ -1854,18 +1877,18 @@ function detectPendingSignals(
         zone,
         reasons: [
           `Pending demand zone ${fmt(zone.top, inst.digits)} / ${fmt(zone.bottom, inst.digits)}`,
-          `Price ${fmt(currentPrice, inst.digits)} — expected to retrace ${fmt(distance, inst.digits)} to zone`,
+          `Price ${fmt(currentPrice, inst.digits)} — ${fmt(distance, inst.digits)} to zone`,
           `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
           `Zone formed ${h4.length - 1 - zone.index} bars ago — unmitigated`,
-          ...(daily ? [`Daily ${daily.trend} trend ${daily.strength >= 0.55 ? "confirms" : "weakens"} the setup`] : []),
-        ],
+          htfAlign ? `HTF: Daily bullish trend confirms` : dailyTrend === "bearish" ? `HTF: Daily bearish — lower confidence` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         zone,
         ...(daily ? { htf: daily } : {}),
         session: sessionAt(lastH1.t),
       }));
-    } else if (isSupply && currentPrice < zone.bottom) {
+    } else if (isSupply && currentPrice < zone.bottom && (bias === "range" || bear)) {
       const predictedEntry = zoneMid;
       const predictedStop = zone.top + h4AtrVal * 0.3;
       const risk = predictedStop - predictedEntry;
@@ -1874,11 +1897,12 @@ function detectPendingSignals(
       if (rr < 1.2) continue;
 
       const distance = zoneMid - currentPrice;
-      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 5)));
+      const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
       const kind = detectPredictedKind(zone, h4, h1, "supply");
+      const htfAlign = dailyTrend === "bearish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind,
         direction: "SELL",
         time: lastH1.t,
@@ -1896,11 +1920,11 @@ function detectPendingSignals(
         zone,
         reasons: [
           `Pending supply zone ${fmt(zone.top, inst.digits)} / ${fmt(zone.bottom, inst.digits)}`,
-          `Price ${fmt(currentPrice, inst.digits)} — expected to rally ${fmt(distance, inst.digits)} to zone`,
+          `Price ${fmt(currentPrice, inst.digits)} — ${fmt(distance, inst.digits)} to zone`,
           `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
           `Zone formed ${h4.length - 1 - zone.index} bars ago — unmitigated`,
-          ...(daily ? [`Daily ${daily.trend} trend ${daily.strength >= 0.55 ? "confirms" : "weakens"} the setup`] : []),
-        ],
+          htfAlign ? `HTF: Daily bearish trend confirms` : dailyTrend === "bullish" ? `HTF: Daily bullish — lower confidence` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         zone,
@@ -1910,8 +1934,14 @@ function detectPendingSignals(
     }
   }
 
-  /* ── 2. FVG fill predictions ── */
-  for (const fvg of fvgs.slice(-8)) {
+  /* ── 2. FVG fill predictions (closest FVGs first) ── */
+  const sortedFVGs = [...fvgs].sort((a, b) => {
+    const distA = Math.abs(currentPrice - (a.top + a.bottom) / 2);
+    const distB = Math.abs(currentPrice - (b.top + b.bottom) / 2);
+    return distA - distB;
+  });
+
+  for (const fvg of sortedFVGs.slice(0, 6)) {
     const fvgMid = (fvg.top + fvg.bottom) / 2;
     const fvgHeight = fvg.top - fvg.bottom;
 
@@ -1929,8 +1959,9 @@ function detectPendingSignals(
       const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 3)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.4) : 12;
       const kind: SignalKind = fvgHeight > h4AtrVal * 0.5 ? "structure" : "scalp";
+      const htfAlign = dailyTrend === "bullish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind,
         direction: "BUY",
         time: lastH1.t,
@@ -1947,10 +1978,11 @@ function detectPendingSignals(
         etaHours,
         reasons: [
           `Unfilled bullish FVG ${fmt(fvg.top, inst.digits)} / ${fmt(fvg.bottom, inst.digits)}`,
-          `Price expected to retrace ${fmt(distance, inst.digits)} to fill the gap`,
+          `Price — ${fmt(distance, inst.digits)} to fill gap`,
           `Predicted entry at midpoint ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
-          `FVG fill is high-probability — price usually returns to close gaps`,
-        ],
+          `FVG fill is high-probability — price usually returns`,
+          htfAlign ? `HTF: Daily bullish confirms` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         ...(daily ? { htf: daily } : {}),
@@ -1973,8 +2005,9 @@ function detectPendingSignals(
       const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 3)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.4) : 12;
       const kind: SignalKind = fvgHeight > h4AtrVal * 0.5 ? "structure" : "scalp";
+      const htfAlign = dailyTrend === "bearish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind,
         direction: "SELL",
         time: lastH1.t,
@@ -1991,10 +2024,11 @@ function detectPendingSignals(
         etaHours,
         reasons: [
           `Unfilled bearish FVG ${fmt(fvg.top, inst.digits)} / ${fmt(fvg.bottom, inst.digits)}`,
-          `Price expected to rally ${fmt(distance, inst.digits)} to fill the gap`,
+          `Price — ${fmt(distance, inst.digits)} to fill gap`,
           `Predicted entry at midpoint ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
-          `FVG fill is high-probability — price usually returns to close gaps`,
-        ],
+          `FVG fill is high-probability — price usually returns`,
+          htfAlign ? `HTF: Daily bearish confirms` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         ...(daily ? { htf: daily } : {}),
@@ -2004,13 +2038,20 @@ function detectPendingSignals(
     }
   }
 
-  /* ── 3. Order Block retest predictions ── */
-  for (const ob of obs.slice(-6)) {
-    if (ob.mitigated) continue;
+  /* ── 3. Order Block retest predictions (closest first) ── */
+  const sortedOBs = obs
+    .filter((ob) => !ob.mitigated)
+    .sort((a, b) => {
+      const distA = Math.abs(currentPrice - (a.top + a.bottom) / 2);
+      const distB = Math.abs(currentPrice - (b.top + b.bottom) / 2);
+      return distA - distB;
+    });
+
+  for (const ob of sortedOBs.slice(0, 5)) {
     const isDemand = ob.kind === "demand";
     const isSupply = ob.kind === "supply";
 
-    if (isDemand && currentPrice > ob.top) {
+    if (isDemand && currentPrice > ob.top && (bias === "range" || bull)) {
       const distance = currentPrice - ob.top;
       if (distance > h4AtrVal * 4) continue;
 
@@ -2026,8 +2067,9 @@ function detectPendingSignals(
 
       const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
+      const htfAlign = dailyTrend === "bullish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind: "structure",
         direction: "BUY",
         time: lastH1.t,
@@ -2044,10 +2086,11 @@ function detectPendingSignals(
         etaHours,
         reasons: [
           `Untested ${obStrength.label} demand OB ${fmt(ob.top, inst.digits)} / ${fmt(ob.bottom, inst.digits)}`,
-          `Price ${fmt(currentPrice, inst.digits)} — expected to retrace ${fmt(distance, inst.digits)} to OB`,
-          `OB strength: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`,
+          `Price ${fmt(currentPrice, inst.digits)} — ${fmt(distance, inst.digits)} to OB`,
+          `OB: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`,
           `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
-        ],
+          htfAlign ? `HTF: Daily bullish confirms` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         ...(daily ? { htf: daily } : {}),
@@ -2055,7 +2098,7 @@ function detectPendingSignals(
         hasOB: true,
         obStrength,
       }));
-    } else if (isSupply && currentPrice < ob.bottom) {
+    } else if (isSupply && currentPrice < ob.bottom && (bias === "range" || bear)) {
       const distance = ob.bottom - currentPrice;
       if (distance > h4AtrVal * 4) continue;
 
@@ -2071,8 +2114,9 @@ function detectPendingSignals(
 
       const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.5) : 24;
+      const htfAlign = dailyTrend === "bearish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind: "structure",
         direction: "SELL",
         time: lastH1.t,
@@ -2089,10 +2133,11 @@ function detectPendingSignals(
         etaHours,
         reasons: [
           `Untested ${obStrength.label} supply OB ${fmt(ob.top, inst.digits)} / ${fmt(ob.bottom, inst.digits)}`,
-          `Price ${fmt(currentPrice, inst.digits)} — expected to rally ${fmt(distance, inst.digits)} to OB`,
-          `OB strength: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`,
+          `Price ${fmt(currentPrice, inst.digits)} — ${fmt(distance, inst.digits)} to OB`,
+          `OB: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base candles`,
           `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
-        ],
+          htfAlign ? `HTF: Daily bearish confirms` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         ...(daily ? { htf: daily } : {}),
@@ -2103,15 +2148,18 @@ function detectPendingSignals(
     }
   }
 
-  /* ── 4. EQH/EQL liquidity grab predictions ── */
-  for (const eq of eqLiquidity.slice(-6)) {
+  /* ── 4. EQH/EQL liquidity grab predictions (closest first) ── */
+  const sortedEQ = [...eqLiquidity].sort((a, b) => {
+    const distA = Math.abs(currentPrice - a.level);
+    const distB = Math.abs(currentPrice - b.level);
+    return distA - distB;
+  });
+
+  for (const eq of sortedEQ.slice(0, 4)) {
     const distance = Math.abs(currentPrice - eq.level);
     if (distance > h4AtrVal * 4) continue;
 
-    const isEQH = eq.kind === "EQH";
-    const isEQL = eq.kind === "EQL";
-
-    if (isEQH && currentPrice < eq.level) {
+    if (eq.kind === "EQH" && currentPrice < eq.level && (bias === "range" || bear)) {
       const predictedEntry = eq.level;
       const predictedStop = eq.level + h1AtrVal * 0.5;
       const risk = predictedStop - predictedEntry;
@@ -2121,8 +2169,9 @@ function detectPendingSignals(
 
       const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.6) : 18;
+      const htfAlign = dailyTrend === "bearish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind: "structure",
         direction: "SELL",
         time: lastH1.t,
@@ -2139,10 +2188,11 @@ function detectPendingSignals(
         etaHours,
         reasons: [
           `EQH liquidity pool at ${fmt(eq.level, inst.digits)} — buy-side liquidity`,
-          `Price expected to sweep above ${fmt(eq.level, inst.digits)} then reverse`,
+          `Expected to sweep above then reverse`,
           `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
-          `Liquidity grab is institutional — stop-hunt before the real move`,
-        ],
+          `Liquidity grab is institutional — stop-hunt before real move`,
+          htfAlign ? `HTF: Daily bearish confirms` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         ...(daily ? { htf: daily } : {}),
@@ -2151,7 +2201,7 @@ function detectPendingSignals(
       }));
     }
 
-    if (isEQL && currentPrice > eq.level) {
+    if (eq.kind === "EQL" && currentPrice > eq.level && (bias === "range" || bull)) {
       const predictedEntry = eq.level;
       const predictedStop = eq.level - h1AtrVal * 0.5;
       const risk = predictedEntry - predictedStop;
@@ -2161,8 +2211,9 @@ function detectPendingSignals(
 
       const proximity = Math.max(0, Math.min(1, 1 - distance / (h4AtrVal * 4)));
       const etaHours = h1AtrVal > 0 ? distance / (h1AtrVal * 0.6) : 18;
+      const htfAlign = dailyTrend === "bullish";
 
-      out.push(withQuality({
+      pushCandidate(withQuality({
         kind: "structure",
         direction: "BUY",
         time: lastH1.t,
@@ -2179,10 +2230,11 @@ function detectPendingSignals(
         etaHours,
         reasons: [
           `Sell-side liquidity pool (EQL) at ${fmt(eq.level, inst.digits)}`,
-          `Price ${fmt(currentPrice, inst.digits)} — expected to sweep ${fmt(distance, inst.digits)} to EQL`,
+          `Price ${fmt(currentPrice, inst.digits)} — ${fmt(distance, inst.digits)} to EQL`,
           `Predicted entry at ${fmt(predictedEntry, inst.digits)} for ${rr.toFixed(1)}:1`,
-          `Liquidity grab is institutional — stop-hunt before the real move`,
-        ],
+          `Liquidity grab is institutional — stop-hunt before real move`,
+          htfAlign ? `HTF: Daily bullish confirms` : "",
+        ].filter(Boolean),
       }, {
         h4, h1, bias, equilibrium,
         ...(daily ? { htf: daily } : {}),
@@ -2192,9 +2244,10 @@ function detectPendingSignals(
     }
   }
 
-  return out
-    .sort((a, b) => (b.proximity ?? 0) - (a.proximity ?? 0))
-    .slice(0, 10);
+  return candidates
+    .sort((a, b) => b.rankScore - a.rankScore)
+    .slice(0, 5)
+    .map((c) => c.signal);
 }
 
 function detectPredictedKind(

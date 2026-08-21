@@ -124,7 +124,7 @@ export class DerivClient {
   constructor(appId: number, token: string | null, options: DerivClientOptions) {
     this.token = token ?? "";
     this.options = options;
-    this.wsUrl = "wss://api.derivws.com/trading/v1/options/ws/public";
+    this.wsUrl = `wss://api.derivws.com/trading/v1/options/ws/public?app_id=${appId}`;
   }
 
   private get isOpen(): boolean {
