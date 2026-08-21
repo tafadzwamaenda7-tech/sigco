@@ -41,6 +41,9 @@ export type SignalStrategyStats = {
   last?: { time: number; outcome: "win" | "loss"; realizedR: number };
 };
 
+export type TimeframeKind = "1M" | "5M" | "15M" | "1H" | "4H" | "1D";
+export type TrendState = "bullish" | "bearish" | "ranging" | "trending";
+
 export type Signal = {
   kind: SignalKind;
   direction: "BUY" | "SELL";
@@ -67,6 +70,12 @@ export type Signal = {
   /** Past performance of this strategy on this instrument — the "past signal"
    *  record carried alongside the current setup. */
   strategyStats?: SignalStrategyStats;
+  /** The timeframe this signal was detected on. */
+  timeframe?: TimeframeKind;
+  /** The trend state of the signal's timeframe when detected. */
+  trendState?: TrendState;
+  /** Higher timeframe trend confluence — "confirmed" if HTF aligns, "counter" if against, null if no HTF data. */
+  htfConfluence?: "confirmed" | "counter" | null;
   /** Whether this signal has already been triggered (active) or is waiting
    *  for price to reach the entry (pending). */
   status?: "active" | "pending";
@@ -274,6 +283,10 @@ export type EngineResult = {
   eqLiquidity: EQLiquidity[];
   /** Forward-looking signals: setups predicted to trigger when price reaches a key level. */
   pendingSignals: Signal[];
+  /** Per-timeframe signals — each tagged with its source timeframe and trend state. */
+  tfSignals: Signal[];
+  /** Trend state for each analyzed timeframe. */
+  tfTrends: Record<TimeframeKind, { bias: EngineResult["bias"]; state: TrendState }>;
 };
 
 function fmt(v: number, digits: number) {
@@ -345,6 +358,42 @@ export function buildDailyBias(h4: Candle[]): DailyBias | null {
     prevClose: look[n - 1]!.c,
     days: look.length,
   };
+}
+
+/**
+ * Detects the trend state of ANY timeframe using swing analysis.
+ * Returns the bias (bullish/bearish/range) and the dominant trend state
+ * (trending vs ranging) for that specific timeframe.
+ */
+export function detectTrend(candles: Candle[]): { bias: EngineResult["bias"]; state: TrendState } {
+  if (candles.length < 30) return { bias: "range", state: "ranging" };
+
+  const { highs, lows } = swingsUpTo(candles, candles.length - 1);
+  if (highs.length < 2 || lows.length < 2) return { bias: "range", state: "ranging" };
+
+  const h1 = highs[highs.length - 1]!;
+  const h2 = highs[highs.length - 2]!;
+  const l1 = lows[lows.length - 1]!;
+  const l2 = lows[lows.length - 2]!;
+
+  const higherHighs = h1.price > h2.price;
+  const higherLows = l1.price > l2.price;
+  const lowerHighs = h1.price < h2.price;
+  const lowerLows = l1.price < l2.price;
+
+  let bias: EngineResult["bias"] = "range";
+  if (higherHighs && higherLows) bias = "bullish";
+  else if (lowerHighs && lowerLows) bias = "bearish";
+
+  // Determine if the market is trending or ranging
+  const atrVal = atr(candles, 14)[candles.length - 1] ?? 0;
+  const lastCandle = candles[candles.length - 1]!;
+  const range = h1.price - l1.price;
+  const isTrending = bias !== "range" && range > atrVal * 2;
+
+  const state: TrendState = isTrending ? "trending" : bias === "range" ? "ranging" : bias;
+
+  return { bias, state };
 }
 
 export type TradeSession = "asia" | "london" | "ny" | "overlap" | "londonOpen" | "nyOpen" | "londonClose";
@@ -2263,6 +2312,226 @@ function detectPredictedKind(
   return "structure";
 }
 
+/* ========== PER-TIMEFRAME SIGNAL DETECTION ========== */
+
+const TF_ORDER: TimeframeKind[] = ["1D", "4H", "1H", "15M", "5M", "1M"];
+const TF_HIERARCHY: Record<TimeframeKind, TimeframeKind[]> = {
+  "1D": [],
+  "4H": ["1D"],
+  "1H": ["4H", "1D"],
+  "15M": ["1H", "4H", "1D"],
+  "5M": ["15M", "1H", "4H"],
+  "1M": ["5M", "15M", "1H"],
+};
+
+/**
+ * Detects signals on a single timeframe using its own trend state.
+ * Returns up to 3 signals per timeframe, each tagged with timeframe + trend.
+ */
+function detectTimeframeSignals(
+  inst: Instrument,
+  tf: TimeframeKind,
+  candles: Candle[],
+  htfBias: EngineResult["bias"],
+): Signal[] {
+  if (candles.length < 40) return [];
+
+  const { bias, state } = detectTrend(candles);
+  const lastCandle = candles[candles.length - 1]!;
+  const currentPrice = lastCandle.c;
+  const atrVal = atr(candles, 14)[candles.length - 1] ?? 0;
+  if (atrVal <= 0) return [];
+
+  const signals: Signal[] = [];
+
+  // HTF confluence: does the higher timeframe confirm this direction?
+  const htfConfluence: "confirmed" | "counter" | null =
+    htfBias === "range" ? null :
+    (bias === "bullish" && htfBias === "bullish") || (bias === "bearish" && htfBias === "bearish")
+      ? "confirmed"
+      : bias !== "range" ? "counter" : null;
+
+  const confluenceBonus = htfConfluence === "confirmed" ? 12 : htfConfluence === "counter" ? -8 : 0;
+
+  // Detect zones, FVGs, OBs on this timeframe
+  const zones = detectZones(candles);
+  const fvgs = detectFVGs(candles);
+  const obs = detectOrderBlocks(candles);
+  const closes = candles.map((c) => c.c);
+  const rsiVal = rsi(closes, 14);
+  const div = detectDivergence(candles, rsiVal);
+
+  const { highs, lows } = swingsUpTo(candles, candles.length - 1);
+
+  // ── Structure signals (zone tap + confirmation) ──
+  for (const zone of zones.slice(-6)) {
+    if (zone.mitigated || zone.invalidated) continue;
+    const isDemand = zone.kind === "demand";
+    const isSupply = zone.kind === "supply";
+
+    // Only signals aligned with the timeframe's bias (or range = both)
+    if (bias === "bullish" && !isDemand) continue;
+    if (bias === "bearish" && !isSupply) continue;
+
+    // Check if price recently tapped the zone (last 3 candles)
+    for (let i = candles.length - 3; i < candles.length; i++) {
+      if (i < 0) continue;
+      const c = candles[i]!;
+      const touched = isDemand ? c.l <= zone.top && c.l >= zone.bottom : c.h >= zone.bottom && c.h <= zone.top;
+      if (!touched) continue;
+
+      const isBull = isDemand;
+      const entry = isBull ? Math.max(c.c, zone.mid) : Math.min(c.c, zone.mid);
+      const stop = isBull ? zone.bottom - atrVal * 0.2 : zone.top + atrVal * 0.2;
+      const risk = Math.abs(entry - stop);
+      const target = isBull ? entry + risk * 2.0 : entry - risk * 2.0;
+      const rr = risk > 0 ? Math.abs(target - entry) / risk : 0;
+      if (rr < 1.2 || risk < atrVal * 0.15) continue;
+
+      const candlePattern = detectCandlePattern(candles, i);
+      const rejection = scoreRejection(candles, i, isBull ? "BUY" : "SELL");
+
+      signals.push(withQuality({
+        kind: state === "trending" ? "pullback" : "structure",
+        direction: isBull ? "BUY" : "SELL",
+        time: c.t,
+        barIndex: i,
+        entry,
+        stop,
+        target,
+        rr,
+        zone,
+        timeframe: tf,
+        trendState: state,
+        htfConfluence,
+        reasons: [
+          `${tf} ${bias} ${state} — ${zone.kind} zone tap`,
+          `Zone ${fmt(zone.top, inst.digits)} / ${fmt(zone.bottom, inst.digits)}`,
+          `R:R ${rr.toFixed(1)}:1`,
+          ...(candlePattern ? [`${candlePattern.replace(/_/g, " ")}`] : []),
+          ...(rejection.label === "strong" || rejection.label === "good" ? [`Rejection: ${rejection.label}`] : []),
+          ...(htfConfluence === "confirmed" ? [`HTF confirms`] : htfConfluence === "counter" ? [`HTF counters`] : []),
+        ],
+      }, {
+        h4: candles, h1: candles, bias,
+        zone,
+        session: sessionAt(c.t),
+        candlePattern,
+        rejectionQuality: rejection,
+      }));
+      break;
+    }
+  }
+
+  // ── FVG fill signals ──
+  for (const fvg of fvgs.slice(-4)) {
+    const fvgMid = (fvg.top + fvg.bottom) / 2;
+    const distToMid = Math.abs(currentPrice - fvgMid);
+    if (distToMid > atrVal * 3) continue;
+
+    const isBull = fvg.kind === "bullish";
+    if (bias === "bullish" && !isBull) continue;
+    if (bias === "bearish" && isBull) continue;
+
+    const entry = fvgMid;
+    const stop = isBull ? fvg.bottom - atrVal * 0.2 : fvg.top + atrVal * 0.2;
+    const risk = Math.abs(entry - stop);
+    const target = isBull ? entry + risk * 1.8 : entry - risk * 1.8;
+    const rr = risk > 0 ? Math.abs(target - entry) / risk : 0;
+    if (rr < 1.2) continue;
+
+    const distance = Math.abs(currentPrice - entry);
+    const proximity = Math.max(0, Math.min(1, 1 - distance / (atrVal * 3)));
+
+    signals.push(withQuality({
+      kind: "scalp",
+      direction: isBull ? "BUY" : "SELL",
+      time: lastCandle.t,
+      barIndex: candles.length - 1,
+      entry,
+      stop,
+      target,
+      rr,
+      timeframe: tf,
+      trendState: state,
+      htfConfluence,
+      proximity,
+      reasons: [
+        `${tf} ${fvg.kind} FVG ${fmt(fvg.top, inst.digits)} / ${fmt(fvg.bottom, inst.digits)}`,
+        `Gap fill is high-probability`,
+        `R:R ${rr.toFixed(1)}:1`,
+        ...(htfConfluence === "confirmed" ? [`HTF confirms`] : htfConfluence === "counter" ? [`HTF counters`] : []),
+      ],
+      status: "pending",
+      predictedEntry: entry,
+      predictedStop: stop,
+      predictedTarget: target,
+    }, {
+      h4: candles, h1: candles, bias,
+      session: sessionAt(lastCandle.t),
+      hasFVG: true,
+    }));
+  }
+
+  // ── OB retest signals ──
+  for (const ob of obs.slice(-4)) {
+    if (ob.mitigated) continue;
+    const isDemand = ob.kind === "demand";
+    const isSupply = ob.kind === "supply";
+    if (bias === "bullish" && !isDemand) continue;
+    if (bias === "bearish" && !isSupply) continue;
+
+    const obStrength = classifyOBStrength(ob, candles);
+    if (obStrength.label === "weak") continue;
+
+    const obMid = (ob.top + ob.bottom) / 2;
+    const dist = Math.abs(currentPrice - obMid);
+    if (dist > atrVal * 4) continue;
+
+    const isBull = isDemand;
+    const entry = obMid;
+    const stop = isBull ? ob.bottom - atrVal * 0.15 : ob.top + atrVal * 0.15;
+    const risk = Math.abs(entry - stop);
+    const target = isBull ? entry + risk * 2.2 : entry - risk * 2.2;
+    const rr = risk > 0 ? Math.abs(target - entry) / risk : 0;
+    if (rr < 1.2) continue;
+
+    const proximity = Math.max(0, Math.min(1, 1 - dist / (atrVal * 4)));
+
+    signals.push(withQuality({
+      kind: "structure",
+      direction: isBull ? "BUY" : "SELL",
+      time: lastCandle.t,
+      barIndex: candles.length - 1,
+      entry,
+      stop,
+      target,
+      rr,
+      timeframe: tf,
+      trendState: state,
+      htfConfluence,
+      proximity,
+      reasons: [
+        `${tf} ${obStrength.label} ${ob.kind} OB ${fmt(ob.top, inst.digits)} / ${fmt(ob.bottom, inst.digits)}`,
+        `OB: ${obStrength.barsToRetest} bar retest, ${obStrength.baseCandles} base`,
+        `R:R ${rr.toFixed(1)}:1`,
+        ...(htfConfluence === "confirmed" ? [`HTF confirms`] : htfConfluence === "counter" ? [`HTF counters`] : []),
+      ],
+      status: "pending",
+      predictedEntry: entry,
+      predictedStop: stop,
+      predictedTarget: target,
+    }, {
+      h4: candles, h1: candles, bias,
+      session: sessionAt(lastCandle.t),
+      hasOB: true,
+      obStrength,
+    }));
+  }
+
+  return signals.slice(0, 3);
+}
+
 export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Candle[]): EngineResult {
   const zones: Zone[] = [];
   const signals: Signal[] = [];
@@ -2582,7 +2851,28 @@ export function runEngine(inst: Instrument, h4: Candle[], h1: Candle[], m5?: Can
 
   const pendingSignals = detectPendingSignals(inst, h4, h1, bias, equilibrium, daily, zones, h1FVGs, h1OBs, eqLiquidity);
 
-  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session, fvgs: h4FVGs, orderBlocks: h4OBs, divergence: h1Div, structureEvents, crtSignals, eqLiquidity, pendingSignals };
+  // Per-timeframe signal detection
+  const tfTrends: Record<TimeframeKind, { bias: EngineResult["bias"]; state: TrendState }> = {
+    "1D": detectTrend(h4.length > 60 ? h4.slice(-60) : h4),
+    "4H": detectTrend(h4),
+    "1H": detectTrend(h1),
+    "15M": h1.length > 4 ? detectTrend(h1.slice(-Math.min(h1.length, 200))) : { bias: "range" as const, state: "ranging" as const },
+    "5M": m5 && m5.length > 20 ? detectTrend(m5) : { bias: "range" as const, state: "ranging" as const },
+    "1M": { bias: "range" as const, state: "ranging" as const },
+  };
+
+  const tfSignals: Signal[] = [];
+  // Detect on each timeframe, using the next-higher TF as HTF confluence
+  for (const tf of ["4H", "1H", "15M", "5M"] as TimeframeKind[]) {
+    const htf = TF_HIERARCHY[tf][0];
+    const htfBias = htf ? tfTrends[htf]?.bias ?? "range" : "range";
+    const candles = tf === "4H" ? h4 : tf === "1H" ? h1 : m5 ?? [];
+    if (candles.length >= 40) {
+      tfSignals.push(...detectTimeframeSignals(inst, tf, candles, htfBias));
+    }
+  }
+
+  return { bias, zones, signals: arbitrated, equilibrium, liquidity, daily, session, fvgs: h4FVGs, orderBlocks: h4OBs, divergence: h1Div, structureEvents, crtSignals, eqLiquidity, pendingSignals, tfSignals, tfTrends };
 }
 
 /* ---------- backtest & signal stats ---------- */

@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import type { EngineResult, Instrument, Signal } from "@/lib/signal-engine";
 import { fmtPrice, fmtSignalTime } from "@/lib/format";
-import { SignalGradeBadge, SignalKindBadge, Triangle, PendingSignalBadge, ProximityBar, EtaBadge } from "@/components/terminal/primitives";
+import { SignalGradeBadge, SignalKindBadge, Triangle, PendingSignalBadge, ProximityBar, EtaBadge, TimeframeBadge, TrendStateBadge, HtfConfluenceBadge } from "@/components/terminal/primitives";
 
 function ConfidenceBar({ score, grade }: { score: number; grade: string }) {
   const color =
@@ -57,6 +57,9 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
           <>
             <SignalKindBadge kind={s.kind} />
             <SignalGradeBadge grade={s.grade} score={s.score} />
+            <TimeframeBadge tf={s.timeframe} />
+            <TrendStateBadge state={s.trendState} />
+            <HtfConfluenceBadge confluence={s.htfConfluence} />
           </>
         )}
 
@@ -175,6 +178,11 @@ export function SignalTicket({ s, inst, defaultOpen = false, onSelectSignal }: {
 function SignalsPanelInner({ inst, result, onSelectSignal }: { inst: Instrument; result: EngineResult; onSelectSignal?: (signal: Signal | null) => void }) {
   const sigs = result.signals;
   const pendingSigs = result.pendingSignals.filter((p) => p.status === "pending");
+  const tfSigs = result.tfSignals ?? [];
+  const tfTrends = result.tfTrends ?? {};
+  
+  const tfOrder = ["4H", "1H", "15M", "5M"] as const;
+  
   return (
     <section className="flex min-h-0 flex-col">
       <header className="flex shrink-0 items-center justify-between border-b border-border/30 pb-2">
@@ -186,11 +194,32 @@ function SignalsPanelInner({ inst, result, onSelectSignal }: { inst: Instrument;
           Signals
         </h2>
         <span className="rounded-md border border-border/40 bg-surface/60 px-2 font-mono text-[10px] font-bold text-foreground/50">
-          {sigs.length}
+          {sigs.length + tfSigs.length}
         </span>
       </header>
+
+      {/* Timeframe trend overview */}
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-border/20 py-1.5">
+        {tfOrder.map((tf) => {
+          const t = tfTrends[tf];
+          if (!t) return null;
+          const color = t.bias === "bullish" ? "#22c55e" : t.bias === "bearish" ? "#ef4444" : "#6B7280";
+          const label = t.state === "trending" ? `${tf}↑` : t.state === "ranging" ? `${tf}—` : `${tf}`;
+          return (
+            <span
+              key={tf}
+              className="rounded px-1 py-px font-mono text-[8px] font-bold uppercase"
+              style={{ color, background: `color-mix(in srgb, ${color} 10%, transparent)` }}
+              title={`${tf}: ${t.bias} / ${t.state}`}
+            >
+              {label}
+            </span>
+          );
+        })}
+      </div>
+
       <div className="min-h-0 space-y-1.5 overflow-y-auto pt-2.5">
-        {sigs.length === 0 && pendingSigs.length === 0 ? (
+        {sigs.length === 0 && pendingSigs.length === 0 && tfSigs.length === 0 ? (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border/30 p-6 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-surface/60">
               <span className="font-mono text-lg text-muted-foreground/20">0</span>
@@ -208,6 +237,25 @@ function SignalsPanelInner({ inst, result, onSelectSignal }: { inst: Instrument;
               .slice()
               .reverse()
               .map((s) => <SignalTicket key={s.time} s={s} inst={inst} onSelectSignal={onSelectSignal} />)}
+            
+            {tfSigs.length > 0 && (
+              <>
+                <div className="flex items-center gap-2 pt-2">
+                  <div className="h-px flex-1 bg-border/30" />
+                  <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-muted-foreground/40">
+                    Multi-TF
+                  </span>
+                  <span className="rounded-md border border-border/40 bg-surface/60 px-1.5 font-mono text-[10px] font-bold text-foreground/40">
+                    {tfSigs.length}
+                  </span>
+                  <div className="h-px flex-1 bg-border/30" />
+                </div>
+                {tfSigs
+                  .slice()
+                  .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+                  .map((s) => <SignalTicket key={`tf-${s.timeframe}-${s.time}`} s={s} inst={inst} onSelectSignal={onSelectSignal} />)}
+              </>
+            )}
             
             {pendingSigs.length > 0 && (
               <>

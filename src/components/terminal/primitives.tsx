@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { EngineResult, SignalGrade, SignalKind } from "@/lib/signal-engine";
+import type { EngineResult, SignalGrade, SignalKind, TimeframeKind, TrendState } from "@/lib/signal-engine";
 
 export const BULL = "var(--bull)";
 export const BEAR = "var(--bear)";
@@ -124,6 +124,74 @@ export function EtaBadge({ etaHours }: { etaHours?: number }) {
         <polyline points="12 6 12 12 16 14" />
       </svg>
       {label}
+    </span>
+  );
+}
+
+const TF_COLORS: Record<TimeframeKind, string> = {
+  "1D": "#F59E0B",
+  "4H": "#8B5CF6",
+  "1H": "#3B82F6",
+  "15M": "#06B6D4",
+  "5M": "#10B981",
+  "1M": "#6B7280",
+};
+
+export function TimeframeBadge({ tf }: { tf?: TimeframeKind }) {
+  if (!tf) return null;
+  const color = TF_COLORS[tf] ?? "#6B7280";
+  return (
+    <span
+      className={badge}
+      style={{
+        color,
+        borderColor: `color-mix(in srgb, ${color} 20%, transparent)`,
+        background: `color-mix(in srgb, ${color} 10%, transparent)`,
+      }}
+    >
+      {tf}
+    </span>
+  );
+}
+
+const TREND_META: Record<TrendState, { label: string; color: string }> = {
+  bullish: { label: "BULL", color: "#22c55e" },
+  bearish: { label: "BEAR", color: "#ef4444" },
+  ranging: { label: "RANGE", color: "#6B7280" },
+  trending: { label: "TREND", color: "#F59E0B" },
+};
+
+export function TrendStateBadge({ state }: { state?: TrendState }) {
+  if (!state) return null;
+  const meta = TREND_META[state];
+  return (
+    <span
+      className={badge}
+      style={{
+        color: meta.color,
+        borderColor: `color-mix(in srgb, ${meta.color} 20%, transparent)`,
+        background: `color-mix(in srgb, ${meta.color} 10%, transparent)`,
+      }}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
+export function HtfConfluenceBadge({ confluence }: { confluence?: "confirmed" | "counter" | null }) {
+  if (confluence == null) return null;
+  const isConfirmed = confluence === "confirmed";
+  const color = isConfirmed ? "#22c55e" : "#ef4444";
+  return (
+    <span
+      className={badge}
+      style={{
+        color,
+        borderColor: `color-mix(in srgb, ${color} 20%, transparent)`,
+        background: `color-mix(in srgb, ${color} 10%, transparent)`,
+      }}
+    >
+      {isConfirmed ? "HTF OK" : "HTF X"}
     </span>
   );
 }
