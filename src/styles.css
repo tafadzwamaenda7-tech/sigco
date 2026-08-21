@@ -65,7 +65,7 @@
 }
 
 /* ─── Dark Obsidian (default) ─── */
-.dark, :root {
+.dark {
   --radius: 10px;
 
   --background: #0D1117;
@@ -108,7 +108,7 @@
   --chart-well: #131722;
 }
 
-/* ─── Light (fallback) ─── */
+/* ─── Light (default) ─── */
 :root {
   --background: #f8f9fb;
   --foreground: #1a1d24;
@@ -212,11 +212,6 @@
     100% { background-color: color-mix(in srgb, var(--flash-color, var(--bull)) 0%, transparent); }
   }
 
-  @keyframes scan-line {
-    0% { transform: translateY(-100%); }
-    100% { transform: translateY(100vh); }
-  }
-
   @keyframes pending-pulse {
     0%, 100% { opacity: 0.4; transform: scale(0.8); }
     50% { opacity: 1; transform: scale(1.2); }
@@ -244,10 +239,10 @@
 
   /* Glassmorphism utility */
   .glass {
-    background: rgba(14, 14, 17, 0.75);
+    background: color-mix(in srgb, var(--background) 85%, transparent);
     backdrop-filter: blur(12px) saturate(150%);
     -webkit-backdrop-filter: blur(12px) saturate(150%);
-    border: 1px solid rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
   }
 
   /* ── Scrollbars ── */
@@ -260,11 +255,11 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--hairline);
     border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: color-mix(in srgb, var(--foreground) 12%, transparent);
   }
 
   .no-scrollbar {

@@ -11,18 +11,27 @@ export const CYAN = "var(--cyan-accent)";
 export const AXIS = "rgba(255,255,255,0.18)";
 export const GRID = "rgba(255,255,255,0.025)";
 
-export const SIGNAL_KIND_META: Record<SignalKind, { label: string; color: string }> = {
-  structure: { label: "STRUCT", color: "#8B5CF6" },
-  sniper: { label: "SNIPER", color: "#F472B6" },
-  range: { label: "RANGE", color: "#06B6D4" },
-  breakout: { label: "BO", color: "#22D3EE" },
-  scalp: { label: "SCALP", color: "#A78BFA" },
-  pullback: { label: "PB", color: "#34D399" },
-  momentum: { label: "MOM", color: "#FB923C" },
-};
+// Unified direction colors — single source of truth
+export const GREEN = "#22c55e";
+export const RED = "#ef4444";
+
+// Shared constants — single source of truth
+export const TIMEFRAMES = ["1M", "5M", "15M", "1H", "4H", "1D"] as const;
+export type TimeframeOption = (typeof TIMEFRAMES)[number];
+export const RISK_PRESETS = [25, 50, 100, 250] as const;
 
 const badge =
   "inline-flex items-center rounded-md border px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider";
+
+export const SIGNAL_KIND_META: Record<SignalKind, { label: string; color: string }> = {
+  structure: { label: "STRUCT", color: PURPLE },
+  sniper: { label: "SNIPER", color: "#F472B6" },
+  range: { label: "RANGE", color: CYAN },
+  breakout: { label: "BO", color: "#22D3EE" },
+  scalp: { label: "SCALP", color: "#A78BFA" },
+  pullback: { label: "PB", color: GREEN },
+  momentum: { label: "MOM", color: "#FB923C" },
+};
 
 export function SignalKindBadge({ kind }: { kind: SignalKind }) {
   const meta = SIGNAL_KIND_META[kind];
@@ -41,10 +50,10 @@ export function SignalKindBadge({ kind }: { kind: SignalKind }) {
 }
 
 export const SIGNAL_GRADE_META: Record<SignalGrade, { color: string; label: string }> = {
-  "A+": { color: "#FFE600", label: "A+" },
-  A: { color: "#34D399", label: "A" },
-  B: { color: "#06B6D4", label: "B" },
-  C: { color: "#5A5A66", label: "C" },
+  "A+": { color: "#f59e0b", label: "A+" },
+  A: { color: GREEN, label: "A" },
+  B: { color: CYAN, label: "B" },
+  C: { color: "var(--muted-foreground)", label: "C" },
 };
 
 export function SignalGradeBadge({
@@ -75,7 +84,7 @@ export function SignalGradeBadge({
 
 export function PendingSignalBadge({ proximity }: { proximity?: number }) {
   const pct = Math.round((proximity ?? 0) * 100);
-  const pulseColor = pct > 80 ? "#22c55e" : pct > 50 ? "#eab308" : "#94a3b8";
+  const pulseColor = pct > 80 ? GREEN : pct > 50 ? "#f59e0b" : "var(--muted-foreground)";
   return (
     <span
       className="inline-flex items-center gap-1 rounded-md border border-dashed px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider"
@@ -92,14 +101,14 @@ export function PendingSignalBadge({ proximity }: { proximity?: number }) {
           animation: pct > 50 ? "pending-pulse 1.2s ease-in-out infinite" : "pending-pulse 2s ease-in-out infinite",
         }}
       />
-      PENDING {pct > 0 ? `${pct}%` : ""}
+      PENDING{pct > 0 ? ` ${pct}%` : ""}
     </span>
   );
 }
 
 export function ProximityBar({ proximity }: { proximity?: number }) {
   const pct = Math.round((proximity ?? 0) * 100);
-  const barColor = pct > 80 ? "#22c55e" : pct > 50 ? "#eab308" : "#94a3b8";
+  const barColor = pct > 80 ? GREEN : pct > 50 ? "#f59e0b" : "var(--muted-foreground)";
   return (
     <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted/30">
       <div
@@ -129,7 +138,7 @@ export function EtaBadge({ etaHours }: { etaHours?: number }) {
 }
 
 const TF_COLORS: Record<TimeframeKind, string> = {
-  "1D": "#F59E0B",
+  "1D": "#f59e0b",
   "4H": "#8B5CF6",
   "1H": "#3B82F6",
   "15M": "#06B6D4",
@@ -155,10 +164,10 @@ export function TimeframeBadge({ tf }: { tf?: TimeframeKind }) {
 }
 
 const TREND_META: Record<TrendState, { label: string; color: string }> = {
-  bullish: { label: "BULL", color: "#22c55e" },
-  bearish: { label: "BEAR", color: "#ef4444" },
+  bullish: { label: "BULL", color: GREEN },
+  bearish: { label: "BEAR", color: RED },
   ranging: { label: "RANGE", color: "#6B7280" },
-  trending: { label: "TREND", color: "#F59E0B" },
+  trending: { label: "TREND", color: "#f59e0b" },
 };
 
 export function TrendStateBadge({ state }: { state?: TrendState }) {
@@ -181,7 +190,7 @@ export function TrendStateBadge({ state }: { state?: TrendState }) {
 export function HtfConfluenceBadge({ confluence }: { confluence?: "confirmed" | "counter" | null }) {
   if (confluence == null) return null;
   const isConfirmed = confluence === "confirmed";
-  const color = isConfirmed ? "#22c55e" : "#ef4444";
+  const color = isConfirmed ? GREEN : RED;
   return (
     <span
       className={badge}
@@ -231,7 +240,7 @@ export function SegmentedControl<T extends string>({
 
   useLayoutEffect(() => {
     measure();
-  });
+  }, [measure, value]);
 
   useEffect(() => {
     const rail = railRef.current;
@@ -252,7 +261,7 @@ export function SegmentedControl<T extends string>({
         <span
           aria-hidden="true"
           className="absolute bottom-0.5 top-0.5 rounded-md"
-          style={{ left: thumb.left, width: thumb.width, background: "rgba(139, 92, 246, 0.12)" }}
+          style={{ left: thumb.left, width: thumb.width, background: `color-mix(in srgb, var(--accent) 40%, transparent)` }}
         />
       )}
       {items.map((item) => {
@@ -265,7 +274,8 @@ export function SegmentedControl<T extends string>({
             }}
             type="button"
             onClick={() => onChange(item)}
-            aria-pressed={active}
+            role="radio"
+            aria-checked={active}
             className={`relative z-10 whitespace-nowrap font-mono font-semibold uppercase transition-colors duration-fast ${
               size === "sm"
                 ? "px-1.5 py-2.5 min-h-10 text-[10px] lg:py-1 lg:min-h-0"
@@ -289,11 +299,14 @@ export function Triangle({
   color: string;
   size?: number;
 }) {
+  const w = size;
   const h = size;
-  const w = size * 0.9;
-  const d = dir === "up" ? `M ${h} 0 L ${w} ${h} L 0 ${h} Z` : `M ${h} ${h} L ${w} 0 L 0 0 Z`;
+  const cx = w / 2;
+  const d = dir === "up"
+    ? `M ${cx} 0 L ${w} ${h} L 0 ${h} Z`
+    : `M ${cx} ${h} L ${w} 0 L 0 0 Z`;
   return (
-    <svg width={h} height={h} viewBox={`0 0 ${h} ${h}`} className="shrink-0">
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0">
       <path d={d} fill={color} />
     </svg>
   );
@@ -311,7 +324,7 @@ export function BrandMark() {
 }
 
 export function BiasChip({ bias }: { bias: EngineResult["bias"] }) {
-  const tone = bias === "bullish" ? NEON : bias === "bearish" ? PURPLE : "#5A5A66";
+  const tone = bias === "bullish" ? GREEN : bias === "bearish" ? RED : "var(--muted-foreground)";
   const label = bias === "bullish" ? "BULLISH" : bias === "bearish" ? "BEARISH" : "RANGE";
   return (
     <span

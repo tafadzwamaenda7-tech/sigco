@@ -2,7 +2,7 @@ import { memo, useMemo } from "react";
 import type { LiveInstrumentData } from "@/lib/live-data";
 import { fmtPrice, fmtSignalTime } from "@/lib/format";
 import type { SignalGrade, SignalKind } from "@/lib/signal-engine";
-import { SignalGradeBadge, SignalKindBadge } from "@/components/terminal/primitives";
+import { SignalGradeBadge, SignalKindBadge, BULL, BEAR, Triangle } from "@/components/terminal/primitives";
 
 function GlobalFeedInner({
   data,
@@ -42,20 +42,16 @@ function GlobalFeedInner({
         });
       }
     }
-    return all.sort((a, b) => b.time - a.time).slice(0, 8);
+    return all.sort((a, b) => b.time - a.time);
   }, [data]);
 
   return (
     <section className="rounded-xl border border-border bg-card">
       <header className="flex items-center justify-between border-b border-border px-3 py-2">
         <h2 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          <span className="relative flex h-1.5 w-1.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-bull opacity-60" />
-            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-bull" />
-          </span>
           Market feed
         </h2>
-        <span className="rounded-full border border-border bg-surface px-2 font-mono text-[10px] font-semibold text-foreground/50">
+        <span className="rounded-full border border-border bg-surface px-2 font-mono text-[10px] font-semibold text-foreground/60">
           {entries.length}
         </span>
       </header>
@@ -65,21 +61,21 @@ function GlobalFeedInner({
             No setups yet — the engine flags them as they align.
           </li>
         ) : (
-          entries.map((e) => {
+          entries.map((e, i) => {
             const buy = e.direction === "BUY";
-            const tone = buy ? "var(--bull)" : "var(--bear)";
+            const tone = buy ? BULL : BEAR;
             return (
-              <li key={`${e.symbol}-${e.time}`}>
+              <li key={`${e.symbol}-${e.time}-${i}`}>
                 <button
                   type="button"
                   onClick={() => onSelect(e.symbol)}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface"
                 >
                   <span
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border font-mono text-[9px] font-bold uppercase"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
                     style={{ color: tone, borderColor: `color-mix(in srgb, ${tone} 20%, transparent)`, background: `color-mix(in srgb, ${tone} 8%, transparent)` }}
                   >
-                    {buy ? "B" : "S"}
+                    <Triangle dir={buy ? "up" : "down"} color={tone} size={7} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
@@ -93,7 +89,7 @@ function GlobalFeedInner({
                         title={`${e.score}% confidence — ${e.qualityFactors.join(" · ")}`}
                       />
                     </span>
-                    <span className="block font-mono text-[9px] uppercase text-muted-foreground/40">
+                    <span className="block font-mono text-[10px] uppercase text-muted-foreground/50">
                       {e.derivSymbol}
                     </span>
                   </span>
@@ -101,7 +97,7 @@ function GlobalFeedInner({
                     <span className="block font-mono text-[11px] font-semibold tabular-nums text-foreground/70">
                       {fmtPrice(e.entry, e.digits)}
                     </span>
-                    <span className="block font-mono text-[9px] text-muted-foreground/40">
+                    <span className="block font-mono text-[10px] text-muted-foreground/50">
                       {fmtSignalTime(e.time)}
                     </span>
                   </span>

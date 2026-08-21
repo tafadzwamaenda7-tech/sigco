@@ -92,6 +92,51 @@ export type Signal = {
   etaHours?: number;
 };
 
+/* ---------- signal tiers ---------- */
+
+export type SignalTier = "live" | "pending" | "stale" | "dead";
+
+/**
+ * Classifies a signal's relevance relative to current price.
+ * "live"   = price near entry, signal actionable
+ * "pending"= signal waiting for price to reach entry
+ * "stale"  = price has moved past entry but not yet at target/stop
+ * "dead"   = price has blown past stop or hit target
+ */
+export function getSignalTier(
+  sig: Signal,
+  currentPrice: number,
+  atrVal: number,
+  currentBarIndex: number,
+): SignalTier {
+  const buy = sig.direction === "BUY";
+  const distEntry = Math.abs(currentPrice - sig.entry);
+  const barsSince = Math.max(0, currentBarIndex - sig.barIndex);
+
+  if (sig.status === "pending") {
+    const hitStop = buy ? currentPrice <= sig.stop : currentPrice >= sig.stop;
+    return hitStop ? "dead" : "pending";
+  }
+
+  const hitStop = buy ? currentPrice <= sig.stop : currentPrice >= sig.stop;
+  if (hitStop) return "dead";
+
+  const hitTarget = buy ? currentPrice >= sig.target : currentPrice <= sig.target;
+  if (hitTarget) return "dead";
+
+  const nearEntry = distEntry < atrVal * 2;
+  const recent = barsSince < 20;
+
+  if (nearEntry && recent) return "live";
+
+  const movedFar = distEntry > atrVal * 4;
+  const old = barsSince > 50;
+
+  if (movedFar || old) return "stale";
+
+  return "live";
+}
+
 export type Instrument = {
   symbol: string;
   label: string;
@@ -1567,11 +1612,15 @@ export function classifyOBStrength(
   period = 14,
 ): OrderBlockStrength {
   const a = atr(candles, period);
+  if (ob.index < 0 || ob.index >= candles.length) {
+    return { barsToRetest: 9, baseCandles: 1, mitigated: false, label: "weak" };
+  }
   const obEnd = Math.min(ob.index + 8, candles.length - 1); // look up to 8 bars ahead for first retest
 
   let barsToRetest = 0;
   for (let i = ob.index + 1; i <= obEnd; i++) {
-    const c = candles[i]!;
+    const c = candles[i];
+    if (!c) break;
     if (c.l <= ob.top && c.h >= ob.bottom) {
       barsToRetest = i - ob.index;
       break;
@@ -1582,7 +1631,8 @@ export function classifyOBStrength(
   // Count base candles: opposing candles before the displacement
   let baseCandles = 0;
   for (let i = Math.max(0, ob.index - 1); i >= Math.max(0, ob.index - 5); i--) {
-    const c = candles[i]!;
+    const c = candles[i];
+    if (!c) break;
     if (ob.kind === "demand" && c.c < c.o) baseCandles++;
     else if (ob.kind === "supply" && c.c > c.o) baseCandles++;
     else break;

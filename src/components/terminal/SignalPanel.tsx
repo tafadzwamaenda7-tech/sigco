@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { X } from "lucide-react";
-import type { EngineResult, Instrument, Signal } from "@/lib/signal-engine";
+import type { Candle, EngineResult, Instrument, Signal } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
 import { fmtPrice } from "@/lib/format";
 import { TradePlan } from "@/components/terminal/TradePlan";
@@ -24,6 +24,7 @@ export function SignalPanel({
   signal,
   result,
   data,
+  candles,
   defaultRisk,
   onSelect,
 }: {
@@ -33,25 +34,37 @@ export function SignalPanel({
   signal: Signal | null;
   result: EngineResult;
   data: Record<string, LiveInstrumentData>;
+  candles?: Candle[];
   defaultRisk?: number;
   onSelect: (symbol: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>("PLAN");
   const liveFor = data[inst.symbol];
 
+  // Escape handler
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [open, onClose]);
+
+  // Lock background scroll
+  useEffect(() => {
+    if (!open) return;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = ""; };
+  }, [open]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 lg:hidden">
+    <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label={`${inst.label} panel`}>
       <div
         className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity"
         onClick={onClose}
       />
       <div className="absolute inset-x-0 bottom-0 flex h-[85vh] flex-col rounded-t-2xl border-t border-border bg-panel shadow-[0_-16px_60px_rgba(0,0,0,0.6)]">
-        {/* Drag handle */}
-        <div className="flex shrink-0 justify-center pt-3 pb-1">
-          <div className="h-1 w-10 rounded-full bg-muted-foreground/30" />
-        </div>
 
         <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2.5">
           <div className="min-w-0">
@@ -96,7 +109,7 @@ export function SignalPanel({
           {tab === "PLAN" && (
             <TradePlan inst={inst} signal={signal} defaultRisk={defaultRisk ?? 50} />
           )}
-          {tab === "SIGNALS" && <SignalsPanel inst={inst} result={result} />}
+          {tab === "SIGNALS" && <SignalsPanel inst={inst} result={result} {...(candles != null ? { candles } : {})} />}
           {tab === "POSITIONS" && <PositionsPanel data={data} onSelect={onSelect} />}
           {tab === "FEED" && <GlobalFeed data={data} onSelect={onSelect} />}
           {tab === "STATS" && liveFor && <StatsPanel inst={inst} live={liveFor} />}

@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Candle, EngineResult, Instrument } from "@/lib/signal-engine";
-import type { Signal } from "@/lib/signal-engine";
+import type { Candle, EngineResult, Instrument, Signal, SignalTier } from "@/lib/signal-engine";
+import { getSignalTier, atr } from "@/lib/signal-engine";
 import { fmtAxis, fmtPrice } from "@/lib/format";
 import { LiveSignalFeed } from "@/components/terminal/LiveSignalFeed";
 import { ExecutionHUD } from "@/components/terminal/ExecutionHUD";
+import { GREEN, RED, BiasChip } from "@/components/terminal/primitives";
 
 export type Timeframe = "1M" | "5M" | "15M" | "1H" | "4H" | "1D";
 
@@ -33,9 +34,6 @@ const C = {
   panel: "rgba(19, 23, 34, 0.92)",
   panelBorder: "rgba(255,255,255,0.06)",
 };
-
-const GREEN = "#22c55e";
-const RED = "#ef4444";
 
 function bandRect(a: number, b: number, top0: number, bottom0: number): { y: number; h: number } | null {
   const top = Math.max(top0, Math.min(a, b));
@@ -104,15 +102,6 @@ function CandlestickChart({
 
   const isDrawing = drawTool !== "none";
 
-  /* ── signal-selected time window for filtering overlays ── */
-  const signalWindow = useMemo(() => {
-    if (!selectedSignal) return null;
-    const H1 = 60 * 60 * 1000;
-    return { start: selectedSignal.time - 48 * H1, end: selectedSignal.time + 12 * H1 };
-  }, [selectedSignal]);
-
-  const inWindow = useCallback((t: number) => !signalWindow || (t >= signalWindow.start && t <= signalWindow.end), [signalWindow]);
-
   // Escape clears signal selection
   useEffect(() => {
     if (!selectedSignal) return;
@@ -158,12 +147,6 @@ function CandlestickChart({
   const maxOffset = Math.max(0, candles.length - visibleCount);
   const clampedOffset = clamp(scrollOffset, 0, maxOffset);
   const dragRef = useRef<{ startX: number; startOffset: number } | null>(null);
-
-  const wasLiveRef = useRef(true);
-  useEffect(() => {
-    if (wasLiveRef.current && clampedOffset === 0 && candles.length > 0) { /* noop */ }
-    wasLiveRef.current = clampedOffset === 0;
-  }, [clampedOffset, candles.length]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -223,6 +206,33 @@ function CandlestickChart({
     return local >= 0 && local < slice.length ? local : -1;
   };
 
+  /* ── current price & ATR for tier computation ── */
+  const currentPrice = livePrice > 0 ? livePrice : (slice[slice.length - 1]?.c ?? 0);
+  const atrVal = useMemo(() => {
+    const a = atr(candles, 14);
+    return a[a.length - 1] ?? 1;
+  }, [candles]);
+
+  /* ── signal tiers ── */
+  const signalTiers = useMemo(() => {
+    const lastGlobal = start + slice.length - 1;
+    const tiers = new Map<string, SignalTier>();
+    for (const s of result.signals) {
+      tiers.set(String(s.time), getSignalTier(s, currentPrice, atrVal, lastGlobal));
+    }
+    return tiers;
+  }, [result.signals, currentPrice, atrVal, start, slice.length]);
+
+  /* ── signal-selected time window for filtering overlays ── */
+  const signalWindow = useMemo(() => {
+    const anchor = selectedSignal ?? result.signals.find((s) => signalTiers.get(String(s.time)) === "live");
+    if (!anchor) return null;
+    const H1 = 60 * 60 * 1000;
+    return { start: anchor.time - 48 * H1, end: anchor.time + 12 * H1 };
+  }, [selectedSignal, result.signals, signalTiers]);
+
+  const inWindow = useCallback((t: number) => !signalWindow || (t >= signalWindow.start && t <= signalWindow.end), [signalWindow]);
+
   /* ── geometry ── */
   const geom = useMemo(() => {
     let min = Infinity, max = -Infinity;
@@ -231,18 +241,27 @@ function CandlestickChart({
     const span0 = max - min || 1;
     const fitLo = min - span0 * 1.5, fitHi = max + span0 * 1.5;
 
-    // Expand range for selected signal's overlays
+    // Expand range for selected signal's overlays AND live signal levels
     if (hasSelection && selectedSignal) {
       for (const l of result.liquidity) { if (l >= fitLo && l <= fitHi) { min = Math.min(min, l); max = Math.max(max, l); } }
       for (const p of [selectedSignal.entry, selectedSignal.stop, selectedSignal.target]) {
         if (p >= fitLo && p <= fitHi) { min = Math.min(min, p); max = Math.max(max, p); }
       }
     }
+    // Also expand for live signals so their ENTRY/SL/TP lines are visible
+    for (const s of result.signals) {
+      const tier = signalTiers.get(String(s.time));
+      if (tier === "live") {
+        for (const p of [s.entry, s.stop, s.target]) {
+          if (p >= fitLo && p <= fitHi) { min = Math.min(min, p); max = Math.max(max, p); }
+        }
+      }
+    }
 
     const span1 = max - min || 1;
     min -= span1 * 0.06; max += span1 * 0.06;
 
-    const zonesVisible = hasSelection
+    const zonesVisible = (hasSelection || result.signals.some((s) => signalTiers.get(String(s.time)) === "live"))
       ? result.zones
           .filter((z) => !z.invalidated && z.bottom > min && z.top < max && z.top - z.bottom < (max - min) * 0.25 && inWindow(z.time))
           .map((z) => ({ ...z, _ci: ci(z.time) }))
@@ -261,16 +280,17 @@ function CandlestickChart({
     const lastIdx = slice.length - 1;
     if (axisLabels.length > 0 && axisLabels[axisLabels.length - 1]!.i !== lastIdx) axisLabels.push({ i: lastIdx, label: fmtAxis(slice[lastIdx]!.t, axisStyle) });
     return { min, max, y: yScale, cw, x: xScale, ticks, axisLabels, zonesVisible, plotW, plotH };
-  }, [slice, result, axisStyle, size, padR, size.h, hasSelection, selectedSignal, inWindow, start]);
+  }, [slice, result, axisStyle, size, padR, size.h, hasSelection, selectedSignal, inWindow, start, signalTiers]);
 
   const { min: gMin, max: gMax, y, cw, x, ticks, axisLabels, zonesVisible, plotW, plotH } = geom;
 
-  /* ── visible overlay elements (only when signal selected) ── */
-  const visFVGs = useMemo(() => hasSelection ? result.fvgs.filter((f) => inWindow(f.time)).map((f) => ({ ...f, _ci: ci(f.time) })).filter((f) => f._ci >= 0).slice(-8) : [], [result.fvgs, start, slice.length, hasSelection, inWindow]);
-  const visOBs = useMemo(() => hasSelection ? result.orderBlocks.filter((ob) => inWindow(ob.time)).map((ob) => ({ ...ob, _ci: ci(ob.time) })).filter((ob) => ob._ci >= 0 && !ob.displaced).slice(-6) : [], [result.orderBlocks, start, slice.length, hasSelection, inWindow]);
-  const visStruct = useMemo(() => hasSelection ? result.structureEvents.filter((e) => inWindow(e.time)).map((e) => ({ ...e, _ci: ci(e.time) })).filter((e) => e._ci >= 0) : [], [result.structureEvents, start, slice.length, hasSelection, inWindow]);
-  const visCRT = useMemo(() => hasSelection ? result.crtSignals.filter((c) => inWindow(c.time)).map((c) => ({ ...c, _ci: ci(c.time) })).filter((c) => c._ci >= 0) : [], [result.crtSignals, start, slice.length, hasSelection, inWindow]);
-  const visEQL = useMemo(() => hasSelection ? result.eqLiquidity.filter((e) => inWindow(e.time)).map((e) => ({ ...e, _ci: ci(e.time) })).filter((e) => e._ci >= 0) : [], [result.eqLiquidity, start, slice.length, hasSelection, inWindow]);
+  /* ── visible overlay elements (when signal selected OR live signals exist) ── */
+  const showOverlays = hasSelection || result.signals.some((s) => signalTiers.get(String(s.time)) === "live");
+  const visFVGs = useMemo(() => showOverlays ? result.fvgs.filter((f) => inWindow(f.time)).map((f) => ({ ...f, _ci: ci(f.time) })).filter((f) => f._ci >= 0).slice(-8) : [], [result.fvgs, start, slice.length, showOverlays, inWindow]);
+  const visOBs = useMemo(() => showOverlays ? result.orderBlocks.filter((ob) => inWindow(ob.time)).map((ob) => ({ ...ob, _ci: ci(ob.time) })).filter((ob) => ob._ci >= 0 && !ob.displaced).slice(-6) : [], [result.orderBlocks, start, slice.length, showOverlays, inWindow]);
+  const visStruct = useMemo(() => showOverlays ? result.structureEvents.filter((e) => inWindow(e.time)).map((e) => ({ ...e, _ci: ci(e.time) })).filter((e) => e._ci >= 0) : [], [result.structureEvents, start, slice.length, showOverlays, inWindow]);
+  const visCRT = useMemo(() => showOverlays ? result.crtSignals.filter((c) => inWindow(c.time)).map((c) => ({ ...c, _ci: ci(c.time) })).filter((c) => c._ci >= 0) : [], [result.crtSignals, start, slice.length, showOverlays, inWindow]);
+  const visEQL = useMemo(() => showOverlays ? result.eqLiquidity.filter((e) => inWindow(e.time)).map((e) => ({ ...e, _ci: ci(e.time) })).filter((e) => e._ci >= 0) : [], [result.eqLiquidity, start, slice.length, showOverlays, inWindow]);
 
   /* ── all signals as clickable pins ── */
   const allSignalPins = useMemo(() => {
@@ -278,9 +298,10 @@ function CandlestickChart({
       const global = tsIndex.find(s.time);
       const local = global - start;
       const inView = local >= 0 && local < slice.length;
-      return { ...s, _ci: inView ? local : -1, _inView: inView };
+      const tier = signalTiers.get(String(s.time)) ?? "stale";
+      return { ...s, _ci: inView ? local : -1, _inView: inView, _tier: tier };
     });
-  }, [result.signals, start, slice.length, tsIndex]);
+  }, [result.signals, start, slice.length, tsIndex, signalTiers]);
 
   /* ── pending signal pins (forward-looking) ── */
   const pendingPins = useMemo(() => {
@@ -348,9 +369,10 @@ function CandlestickChart({
   const hovered = hover !== null ? slice[hover.idx] : null;
   const liveColor = dir === 1 ? C.bull : dir === -1 ? C.bear : C.accent;
 
-  // Bands for selected signal
-  const bands = (hasSelection && selectedSignal)
-    ? { loss: bandRect(y(selectedSignal.entry), y(selectedSignal.stop), PAD_T, size.h - 18), reward: bandRect(y(selectedSignal.entry), y(selectedSignal.target), PAD_T, size.h - 18) }
+  // Bands for selected signal OR first live signal
+  const activeForBands = (hasSelection && selectedSignal) ? selectedSignal : result.signals.find((s) => signalTiers.get(String(s.time)) === "live") ?? null;
+  const bands = activeForBands
+    ? { loss: bandRect(y(activeForBands.entry), y(activeForBands.stop), PAD_T, size.h - 18), reward: bandRect(y(activeForBands.entry), y(activeForBands.target), PAD_T, size.h - 18) }
     : null;
 
   const [legendOpen, setLegendOpen] = useState(false);
@@ -373,7 +395,7 @@ function CandlestickChart({
             </div>
           ) : (
             <div className="pointer-events-auto">
-              <LiveSignalFeed result={result} symbol={inst.symbol} latestSignal={result.signals[result.signals.length - 1] ?? null} />
+              <LiveSignalFeed result={result} symbol={inst.symbol} />
             </div>
           )}
 
@@ -385,9 +407,8 @@ function CandlestickChart({
                 <rect x="2" y="11" width="4" height="2" rx="0.5" /><line x1="7" x2="14" y1="12" y2="12" />
               </svg>
             </button>
-            <div className="rounded-md border border-border px-2 py-0.5 font-mono text-[8px] font-bold uppercase tracking-wider backdrop-blur-md"
-              style={{ background: C.panel, color: result.bias === "bullish" ? C.bull : result.bias === "bearish" ? C.bear : C.eq }}>
-              {result.bias === "bullish" ? "BULLISH" : result.bias === "bearish" ? "BEARISH" : "RANGE"}
+            <div className="pointer-events-auto backdrop-blur-md" style={{ background: C.panel }}>
+              <BiasChip bias={result.bias} />
             </div>
           </div>
         </div>
@@ -420,20 +441,39 @@ function CandlestickChart({
 
       {/* BOTTOM BAR */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between px-3 pb-2">
-        {hasSelection && selectedSignal && (
-          <div className="pointer-events-auto">
-            <ExecutionHUD signal={selectedSignal} inst={inst} />
-          </div>
-        )}
+        {(() => {
+          // Show HUD for selected signal OR first live signal
+          const hudSignal = hasSelection && selectedSignal ? selectedSignal : result.signals.find((s) => signalTiers.get(String(s.time)) === "live") ?? null;
+          if (!hudSignal) return null;
+          const tier = signalTiers.get(String(hudSignal.time));
+          return (
+            <div className="pointer-events-auto">
+              <ExecutionHUD signal={hudSignal} inst={inst} {...(tier != null ? { tier } : {})} />
+            </div>
+          );
+        })()}
 
         {/* Signal count indicator */}
         {!hasSelection && result.signals.length > 0 && (
           <div className="pointer-events-auto rounded-md border border-border bg-card/85 px-2 py-0.5 font-mono text-[8px] tabular-nums backdrop-blur-md">
-            <span style={{ color: GREEN }}>BUY</span>{" "}
-            <span className="text-foreground/60">{result.signals.filter((s) => s.direction === "BUY").length}</span>
-            <span className="text-muted-foreground/40 mx-1">/</span>
-            <span style={{ color: RED }}>SELL</span>{" "}
-            <span className="text-foreground/60">{result.signals.filter((s) => s.direction === "SELL").length}</span>
+            {(() => {
+              const liveCount = allSignalPins.filter((p) => p._tier === "live").length;
+              const buyCount = result.signals.filter((s) => s.direction === "BUY").length;
+              const sellCount = result.signals.filter((s) => s.direction === "SELL").length;
+              return (
+                <>
+                  {liveCount > 0 && (
+                    <span style={{ color: GREEN }} className="font-bold">{liveCount} LIVE</span>
+                  )}
+                  {liveCount > 0 && <span className="text-muted-foreground/40 mx-1"> </span>}
+                  <span style={{ color: GREEN }}>B</span>
+                  <span className="text-foreground/60">{buyCount}</span>
+                  <span className="text-muted-foreground/40 mx-1">/</span>
+                  <span style={{ color: RED }}>S</span>
+                  <span className="text-foreground/60">{sellCount}</span>
+                </>
+              );
+            })()}
           </div>
         )}
 
@@ -454,9 +494,9 @@ function CandlestickChart({
       {/* DRAWING TOOL PALETTE */}
       <div className="pointer-events-auto absolute left-2 top-1/2 z-20 -translate-y-1/2 flex flex-col gap-1 rounded-lg border border-border bg-card/90 p-1 backdrop-blur-md sm:left-3">
         {([
-          { tool: "none" as const, icon: "⊹", tip: "Cursor" },
-          { tool: "trendline" as const, icon: "⟋", tip: "Trendline" },
-          { tool: "measure" as const, icon: "⟐", tip: "R:R Measure" },
+          { tool: "none" as const, icon: "\u2316", tip: "Cursor" },
+          { tool: "trendline" as const, icon: "\u2571", tip: "Trendline" },
+          { tool: "measure" as const, icon: "\u25E7", tip: "R:R Measure" },
         ]).map(({ tool, icon, tip }) => (
           <button
             key={tool}
@@ -469,20 +509,23 @@ function CandlestickChart({
               if (tool === "none") setMeasurement(null);
             }}
             title={tip}
-            className={`flex h-6 w-6 items-center justify-center rounded-md text-xs transition-colors sm:h-7 sm:w-7 sm:text-sm ${
+            className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors sm:h-8 sm:w-8 ${
               drawTool === tool ? "bg-accent/20 text-accent" : "text-muted-foreground/50 hover:text-foreground/70"
             }`}
           >
-            {icon}
+            <span className="text-sm leading-none">{icon}</span>
           </button>
         ))}
         {trendlines.length > 0 && (
           <button
             onClick={(e) => { e.stopPropagation(); setTrendlines([]); }}
             title="Clear lines"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-xs text-muted-foreground/40 hover:text-destructive sm:h-7 sm:w-7"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground/40 hover:text-destructive"
           >
-            ✕
+            <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <line x1="4" y1="4" x2="12" y2="12" />
+              <line x1="12" y1="4" x2="4" y2="12" />
+            </svg>
           </button>
         )}
       </div>
@@ -525,7 +568,7 @@ function CandlestickChart({
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground/40">Waiting for data</p>
         </div>
       ) : (
-        <svg ref={svgRef} viewBox={`0 0 ${size.w} ${size.h}`} tabIndex={0} className={`block h-full w-full ${isDrawing ? "cursor-crosshair" : "cursor-crosshair"}`} role="img" aria-label={`${inst.label} ${timeframe} chart. Use arrow keys to navigate, Enter to select signals.`} preserveAspectRatio="none" style={{ width: "100%", height: "100%" }}
+        <svg ref={svgRef} viewBox={`0 0 ${size.w} ${size.h}`} tabIndex={0} className={`block h-full w-full ${isDrawing ? "cursor-crosshair" : "cursor-default"}`} role="img" aria-label={`${inst.label} ${timeframe} chart. Use arrow keys to navigate, Enter to select signals.`} preserveAspectRatio="none" style={{ width: "100%", height: "100%" }}
           onMouseDown={handleMouseDown} onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} onTouchMove={handleTouchMove}
           onClick={(e) => {
             if (drawTool === "none") return;
@@ -619,7 +662,7 @@ function CandlestickChart({
           })}
 
           {/* Equilibrium */}
-          {hasSelection && result.equilibrium !== null && (() => {
+          {showOverlays && result.equilibrium !== null && (() => {
             const ey = y(result.equilibrium);
             if (ey < PAD_T || ey > size.h - 18) return null;
             return <line x1={0} x2={plotW} y1={ey} y2={ey} stroke={C.eq} strokeWidth={0.7} strokeOpacity={0.35} strokeDasharray="1 6" />;
@@ -718,7 +761,7 @@ function CandlestickChart({
           {/* LAYER 3 : Annotations (only when signal selected) */}
 
           {/* FVG / OB / Zone labels - right edge */}
-          {hasSelection && (() => {
+          {showOverlays && (() => {
             const labels: { y: number; text: string; col: string }[] = [];
             for (const f of visFVGs) { const fy = y((f.top + f.bottom) / 2); if (fy >= PAD_T && fy <= size.h - 18) labels.push({ y: fy, text: `FVG ${fmtPrice(f.top, inst.digits)}`, col: f.kind === "bullish" ? C.bull : C.bear }); }
             for (const ob of visOBs) { const oby = y((ob.top + ob.bottom) / 2); if (oby >= PAD_T && oby <= size.h - 18) labels.push({ y: oby, text: ob.kind === "demand" ? "OB ▲" : "OB ▼", col: ob.kind === "demand" ? C.bull : C.bear }); }
@@ -758,7 +801,7 @@ function CandlestickChart({
           })}
 
           {/* Liquidity - BSL / SSL */}
-          {hasSelection && result.liquidity.map((l, i) => {
+          {showOverlays && result.liquidity.map((l, i) => {
             const ly = y(l);
             if (ly < PAD_T || ly > size.h - 18) return null;
             const mid = result.equilibrium ?? (gMin + gMax) / 2;
@@ -812,26 +855,62 @@ function CandlestickChart({
             );
           })}
 
-          {/* Entry / SL / TP - only for selected signal */}
-          {hasSelection && selectedSignal && (["ENTRY", "SL", "TP"] as const).map((label) => {
-            const price = label === "ENTRY" ? selectedSignal.entry : label === "SL" ? selectedSignal.stop : selectedSignal.target;
-            const color = label === "ENTRY" ? (selectedSignal.direction === "BUY" ? GREEN : RED) : label === "SL" ? C.bear : C.bull;
-            const py = y(price);
-            if (py < PAD_T || py > size.h - 18) return null;
-            const sigIdx = ci(selectedSignal.time);
-            const lineStart = sigIdx >= 0 ? clamp(x(sigIdx) + cw * 0.5, 0, plotW) : 0;
-            return (
-              <g key={label}>
-                <line x1={lineStart} x2={plotW} y1={py} y2={py} stroke={color} strokeWidth={0.8} strokeDasharray="4 3" strokeOpacity={0.5} />
-                <rect x={plotW - 66} y={py - 7} width={66} height={14} rx={3} fill={color} fillOpacity={0.9} />
-                <text x={plotW - 33} y={py + 3.5} fontSize={7} fontWeight={600} textAnchor="middle" className="font-mono tabular-nums" fill="white">
-                  {label} {fmtPrice(price, inst.digits)}
-                </text>
-              </g>
-            );
-          })}
+          {/* Entry / SL / TP lines — for live signals + selected */}
+          {(() => {
+            const labels: { y: number; text: string; col: string; price: number; sigTime: number }[] = [];
+            const rendered = new Set<string>();
 
-          {/* LAYER 4 : Signal pins (BUY / SELL) */}
+            // Collect from live signals
+            for (const s of allSignalPins) {
+              if (s._tier !== "live") continue;
+              const key = `etp-${s.time}`;
+              if (rendered.has(key)) continue;
+              rendered.add(key);
+              const buy = s.direction === "BUY";
+              const entryCol = buy ? GREEN : RED;
+              labels.push({ y: y(s.entry), text: `ENTRY ${fmtPrice(s.entry, inst.digits)}`, col: entryCol, price: s.entry, sigTime: s.time });
+              labels.push({ y: y(s.stop), text: `SL ${fmtPrice(s.stop, inst.digits)}`, col: C.bear, price: s.stop, sigTime: s.time });
+              labels.push({ y: y(s.target), text: `TP ${fmtPrice(s.target, inst.digits)}`, col: C.bull, price: s.target, sigTime: s.time });
+            }
+
+            // Also add from selected signal (if not already live)
+            if (hasSelection && selectedSignal) {
+              const tier = signalTiers.get(String(selectedSignal.time));
+              if (tier !== "live") {
+                const buy = selectedSignal.direction === "BUY";
+                const entryCol = buy ? GREEN : RED;
+                labels.push({ y: y(selectedSignal.entry), text: `ENTRY ${fmtPrice(selectedSignal.entry, inst.digits)}`, col: entryCol, price: selectedSignal.entry, sigTime: selectedSignal.time });
+                labels.push({ y: y(selectedSignal.stop), text: `SL ${fmtPrice(selectedSignal.stop, inst.digits)}`, col: C.bear, price: selectedSignal.stop, sigTime: selectedSignal.time });
+                labels.push({ y: y(selectedSignal.target), text: `TP ${fmtPrice(selectedSignal.target, inst.digits)}`, col: C.bull, price: selectedSignal.target, sigTime: selectedSignal.time });
+              }
+            }
+
+            // Collision avoidance: sort by y, push apart if too close
+            labels.sort((a, b) => a.y - b.y);
+            for (let i = 1; i < labels.length; i++) {
+              if (Math.abs(labels[i]!.y - labels[i - 1]!.y) < 16) {
+                labels[i]!.y = labels[i - 1]!.y + 16;
+              }
+            }
+
+            return labels.map((l, i) => {
+              if (l.y < PAD_T || l.y > size.h - 18) return null;
+              const sigIdx = ci(l.sigTime);
+              const lineStart = sigIdx >= 0 ? clamp(x(sigIdx) + cw * 0.5, 0, plotW) : 0;
+              const chipW = l.text.length * 5.5 + 10;
+              return (
+                <g key={`etp-${i}`}>
+                  <line x1={lineStart} x2={plotW} y1={l.y} y2={l.y} stroke={l.col} strokeWidth={0.8} strokeDasharray="4 3" strokeOpacity={0.5} />
+                  <rect x={plotW - chipW - 2} y={l.y - 7} width={chipW} height={14} rx={3} fill={l.col} fillOpacity={0.9} />
+                  <text x={plotW - chipW / 2 - 2} y={l.y + 3.5} fontSize={7} fontWeight={600} textAnchor="middle" className="font-mono tabular-nums" fill="white">
+                    {l.text}
+                  </text>
+                </g>
+              );
+            });
+          })()}
+
+          {/* LAYER 4 : Signal pins (BUY / SELL) — tier-based opacity */}
           {allSignalPins.map((s) => {
             const buy = s.direction === "BUY";
             const col = buy ? GREEN : RED;
@@ -839,17 +918,23 @@ function CandlestickChart({
             const text = buy ? "BUY" : "SELL";
             const textW = text.length * 6 + 12;
 
+            // Tier-based opacity
+            let opacity: number;
+            if (isSelected) opacity = 1;
+            else if (s._tier === "live") opacity = 0.95;
+            else if (s._tier === "pending") opacity = 0.7;
+            else if (s._tier === "stale") opacity = 0.35;
+            else opacity = 0.12; // dead
+
             let px: number, py: number;
             if (s._inView && s._ci >= 0) {
-              // Signal is in the visible candle window
               px = x(s._ci);
-              const rawPy = buy ? y(slice[s._ci]!.l) + 24 : y(slice[s._ci]!.h) - 24;
-              py = clamp(rawPy, PAD_T + 20, size.h - 36);
+              // Pin at ENTRY level (the actionable price)
+              py = clamp(y(s.entry), PAD_T + 20, size.h - 36);
             } else {
-              // Signal is outside the view - clamp to left or right edge
               const globalIdx = tsIndex.find(s.time);
               px = globalIdx < start ? 20 : plotW - 20;
-              py = size.h / 2;
+              py = clamp(y(s.entry), PAD_T + 20, size.h - 36);
             }
 
             const apex = buy ? py - 10 : py + 10;
@@ -861,13 +946,14 @@ function CandlestickChart({
                 key={s.time}
                 style={{ cursor: "pointer" }}
                 onClick={(e) => { e.stopPropagation(); onSelectSignal?.(isSelected ? null : s); }}
-                opacity={selectedSignal && !isSelected ? 0.2 : 0.9}
+                opacity={opacity}
               >
                 {isSelected && <circle cx={px} cy={py} r={18} fill={col} fillOpacity={0.08} stroke={col} strokeWidth={1.5} strokeOpacity={0.4} />}
                 <path d={d} fill={col} opacity={isSelected ? 1 : 0.85} />
                 <rect x={textX} y={textY - 8} width={textW} height={16} rx={4} fill={col} fillOpacity={isSelected ? 0.95 : 0.85} />
                 <text x={textX + textW / 2} y={textY + 4} fontSize={9} fontWeight={900} textAnchor="middle" fill="var(--background)" className="font-mono">{text}</text>
-                {isSelected && (() => {
+                {/* R:R chip — always visible for live signals, only on selection for others */}
+                {(isSelected || s._tier === "live") && (() => {
                   const chipW = 40;
                   const chipX = clamp(px - chipW / 2, 0, plotW - chipW);
                   const chipY = buy ? textY - 20 : textY + 16;
@@ -883,7 +969,7 @@ function CandlestickChart({
           })}
 
           {/* LAYER 4b : Pending signal pins (dashed, dimmer) */}
-          {pendingPins.map((s) => {
+          {pendingPins.map((s, i) => {
             const buy = s.direction === "BUY";
             const col = buy ? GREEN : RED;
             const dimCol = `color-mix(in srgb, ${col} 55%, transparent)`;
@@ -894,7 +980,7 @@ function CandlestickChart({
 
             return (
               <g
-                key={`pending-${s.time}`}
+                key={`pending-${s.time}-${i}`}
                 style={{ cursor: "pointer" }}
                 onClick={(e) => { e.stopPropagation(); onSelectSignal?.(selectedSignal?.time === s.time ? null : s); }}
                 opacity={selectedSignal && selectedSignal.time !== s.time ? 0.15 : 0.7}
@@ -932,7 +1018,7 @@ function CandlestickChart({
 
           {/* LAYER 5 : Live price + crosshair */}
           {livePrice > 0 && isLive && (
-            <g aria-live="polite" aria-atomic="true">
+            <g aria-hidden="true">
               <line x1={0} x2={plotW} y1={y(livePrice)} y2={y(livePrice)} stroke={liveColor} strokeWidth={1} strokeDasharray="3 3" strokeOpacity={0.8} />
               <rect x={plotW - 56} y={y(livePrice) - 9} width={56} height={18} rx={4} fill={liveColor} />
               <text x={plotW - 28} y={y(livePrice) + 4} fontSize={10} textAnchor="middle" className="font-mono tabular-nums" fill="var(--background)" fontWeight={600}>{fmtPrice(livePrice, inst.digits)}</text>
@@ -951,7 +1037,7 @@ function CandlestickChart({
           )}
 
           {/* EQ badge */}
-          {hasSelection && result.equilibrium !== null && (() => {
+          {showOverlays && result.equilibrium !== null && (() => {
             const ey = y(result.equilibrium);
             if (ey < PAD_T || ey > size.h - 18) return null;
             return (

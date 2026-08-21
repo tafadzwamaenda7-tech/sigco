@@ -3,9 +3,7 @@ import type { Instrument } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
 import { changeSince, fmtPrice } from "@/lib/format";
 import type { Timeframe } from "@/components/terminal/CandlestickChart";
-import { BEAR, BULL, BiasChip, SegmentedControl } from "@/components/terminal/primitives";
-
-const TIMEFRAMES = ["1M", "5M", "15M", "1H", "4H", "1D"] as const;
+import { BEAR, BULL, BiasChip, SegmentedControl, TIMEFRAMES } from "@/components/terminal/primitives";
 
 function PriceFlash({ value, digits }: { value: number; digits: number }) {
   const prev = useRef(value);
@@ -56,24 +54,21 @@ export function ChartToolbar({
   const changeTone = change > 0 ? BULL : change < 0 ? BEAR : "var(--muted-foreground)";
 
   return (
-    <div className="flex shrink-0 flex-nowrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-panel px-3 py-1.5 sm:px-4">
-      {/* Instrument identity */}
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-panel px-3 py-1.5 sm:px-4">
       <div className="flex min-w-0 items-center gap-2.5">
         <span className="font-mono text-[13px] font-bold tracking-tight text-foreground">
           {inst.derivSymbol}
         </span>
-        <span className="hidden truncate text-xs text-muted-foreground/50 xl:block">{inst.label}</span>
+        <span className="hidden truncate text-xs text-muted-foreground/60 xl:block">{inst.label}</span>
         <BiasChip bias={data.result.bias} />
       </div>
 
       <div className="min-w-0 flex-1" />
 
-      {/* Timeframe */}
       <SegmentedControl value={timeframe} onChange={onTimeframe} items={TIMEFRAMES} size="sm" />
 
       <div className="min-w-0 flex-1" />
 
-      {/* Price */}
       <div className="flex shrink-0 items-center gap-3">
         <PriceFlash value={quote} digits={inst.digits} />
         <span
@@ -84,18 +79,18 @@ export function ChartToolbar({
           {fmtPrice(change, inst.digits)}
         </span>
         {bid > 0 && ask > 0 && (
-          <span className="hidden text-right font-mono text-[9px] leading-tight text-muted-foreground/40 2xl:block">
+          <span className="hidden text-right font-mono text-[10px] leading-tight text-muted-foreground/60 2xl:block">
             <div>
-              BID <span className="text-foreground/60">{fmtPrice(bid, inst.digits)}</span>
+              BID <span className="text-foreground/70">{fmtPrice(bid, inst.digits)}</span>
             </div>
             <div>
-              ASK <span className="text-foreground/60">{fmtPrice(ask, inst.digits)}</span>
+              ASK <span className="text-foreground/70">{fmtPrice(ask, inst.digits)}</span>
             </div>
           </span>
         )}
-        <span className="hidden items-center gap-3 font-mono text-[10px] text-muted-foreground/40 md:flex">
+        <span className="hidden items-center gap-3 font-mono text-[10px] text-muted-foreground/60 md:flex">
           <span>
-            SIGNALS <span className="text-foreground/60">{data.result.signals.length}</span>
+            SIGNALS <span className="text-foreground/70">{data.result.signals.length}</span>
           </span>
         </span>
       </div>

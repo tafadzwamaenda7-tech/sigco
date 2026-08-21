@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { EngineResult, Instrument, Signal } from "@/lib/signal-engine";
+import type { Candle, EngineResult, Instrument, Signal } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
 import { TradePlan } from "@/components/terminal/TradePlan";
 import { SignalsPanel } from "@/components/terminal/SignalsPanel";
@@ -16,6 +16,7 @@ export function PanelsDrawer({
   signal,
   result,
   data,
+  candles,
   defaultRisk,
   onSelect,
   onSelectSignal,
@@ -25,6 +26,7 @@ export function PanelsDrawer({
   signal: EngineResult["signals"][number] | null;
   result: EngineResult;
   data: Record<string, LiveInstrumentData>;
+  candles?: Candle[];
   defaultRisk?: number;
   onSelect: (symbol: string) => void;
   onSelectSignal?: (signal: Signal | null) => void;
@@ -69,7 +71,7 @@ export function PanelsDrawer({
           {tab === "PLAN" && (
             <TradePlan inst={inst} signal={signal} defaultRisk={defaultRisk ?? 50} />
           )}
-          {tab === "SIGNALS" && <SignalsPanel inst={inst} result={result} onSelectSignal={onSelectSignal} />}
+          {tab === "SIGNALS" && <SignalsPanel inst={inst} result={result} {...(candles != null ? { candles } : {})} {...(onSelectSignal != null ? { onSelectSignal } : {})} />}
           {tab === "POSITIONS" && <PositionsPanel data={data} onSelect={onSelect} />}
           {tab === "FEED" && <GlobalFeed data={data} onSelect={onSelect} />}
           {tab === "STATS" && liveFor && <StatsPanel inst={inst} live={liveFor} />}

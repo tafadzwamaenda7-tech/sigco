@@ -124,6 +124,16 @@ const EMPTY_RESULT: EngineResult = {
   structureEvents: [],
   crtSignals: [],
   eqLiquidity: [],
+  pendingSignals: [],
+  tfSignals: [],
+  tfTrends: {
+    "1M": { bias: "range", state: "ranging" },
+    "5M": { bias: "range", state: "ranging" },
+    "15M": { bias: "range", state: "ranging" },
+    "1H": { bias: "range", state: "ranging" },
+    "4H": { bias: "range", state: "ranging" },
+    "1D": { bias: "range", state: "ranging" },
+  },
 };
 
 function makePending(inst: (typeof INSTRUMENTS)[number]): LiveInstrumentData {
@@ -293,6 +303,7 @@ export function Terminal() {
                 signal={latestSignal}
                 result={result}
                 data={data}
+                candles={series}
                 defaultRisk={defaultRisk}
                 onSelect={selectInstrument}
                 onSelectSignal={setSelectedSignal}
@@ -343,6 +354,7 @@ export function Terminal() {
         signal={latestSignal}
         result={result}
         data={data}
+        candles={series}
         defaultRisk={defaultRisk}
         onSelect={selectInstrument}
       />

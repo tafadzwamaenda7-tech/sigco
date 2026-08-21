@@ -2,15 +2,15 @@ import { Keyboard, Layers, List, Moon, Search, Settings2, Sun, Wifi, WifiOff } f
 import * as Popover from "@radix-ui/react-popover";
 import type { LiveStatus } from "@/lib/live-data";
 import type { TerminalSettings } from "@/lib/terminal-settings";
-import { ACCENT, BrandMark, LiveDot, NEON } from "@/components/terminal/primitives";
+import { ACCENT, BrandMark, GREEN, NEON, RISK_PRESETS } from "@/components/terminal/primitives";
 
 function ConnectionBadge({ status }: { status: LiveStatus }) {
   const cfg =
     status === "live"
-      ? { c: NEON, t: "LIVE", icon: Wifi }
+      ? { c: GREEN, t: "LIVE", icon: Wifi }
       : status === "connecting"
         ? { c: ACCENT, t: "CONNECTING", icon: Wifi }
-        : { c: "#5A5A66", t: "SIM", icon: WifiOff };
+        : { c: "var(--muted-foreground)", t: "SIM", icon: WifiOff };
   const Icon = cfg.icon;
   return (
     <span
@@ -20,6 +20,7 @@ function ConnectionBadge({ status }: { status: LiveStatus }) {
         background: `color-mix(in srgb, ${cfg.c} 8%, transparent)`,
       }}
       title={`Feed: ${cfg.t}`}
+      role="status"
     >
       <span className="relative flex h-2 w-2">
         {status === "live" && (
@@ -35,7 +36,7 @@ function ConnectionBadge({ status }: { status: LiveStatus }) {
       </span>
       <Icon className="h-3 w-3" style={{ color: cfg.c }} />
       <span
-        className="hidden font-mono text-[9px] font-bold uppercase tracking-widest sm:block"
+        className="hidden font-mono text-[10px] font-bold uppercase tracking-widest sm:block"
         style={{ color: cfg.c }}
       >
         {cfg.t}
@@ -69,7 +70,7 @@ function SettingsPopover({
           sideOffset={8}
           className="z-50 w-64 rounded-xl border border-border/50 bg-card/95 p-4 text-card-foreground shadow-2xl backdrop-blur-md data-[state=open]:animate-rise"
         >
-          <p className="mb-3 px-1 font-mono text-[9px] font-bold uppercase tracking-widest text-muted-foreground/60">
+          <p className="mb-3 px-1 font-mono text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60">
             Terminal Settings
           </p>
           <div className="space-y-1">
@@ -100,7 +101,7 @@ function SettingsPopover({
               </span>
             </div>
             <div className="mt-2 flex gap-1.5">
-              {[25, 50, 100, 250].map((r) => (
+              {RISK_PRESETS.map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -137,6 +138,8 @@ function ToggleRow({
     <button
       type="button"
       onClick={onClick}
+      role="switch"
+      aria-checked={active}
       className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-surface"
     >
       <span>{label}</span>
@@ -184,7 +187,6 @@ export function TopBar({
 }) {
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/50 bg-panel/80 px-3 backdrop-blur-md sm:gap-3">
-      {/* Brand */}
       <div className="flex items-center gap-2.5">
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface/80 border border-border/30">
           <BrandMark />
@@ -196,7 +198,6 @@ export function TopBar({
 
       <div className="mx-1 hidden h-5 w-px bg-border/40 sm:block" />
 
-      {/* Search : glassmorphism pill */}
       <button
         type="button"
         onClick={onOpenCommand}
@@ -205,11 +206,10 @@ export function TopBar({
       >
         <Search className="h-3.5 w-3.5" />
         <span className="hidden lg:inline">Search instruments...</span>
-        <kbd className="ml-1 rounded border border-border/40 bg-surface2/60 px-1.5 py-0.5 text-[8px] text-muted-foreground/40">
-          ⌘K
+        <kbd className="ml-1 rounded border border-border/40 bg-surface2/60 px-1.5 py-0.5 text-[10px] text-muted-foreground/40">
+          Ctrl+K
         </kbd>
       </button>
-      {/* Mobile search icon : always accessible */}
       <button
         type="button"
         onClick={onOpenCommand}
@@ -221,7 +221,6 @@ export function TopBar({
 
       <div className="flex-1" />
 
-      {/* Panel toggles : compact */}
       <div className="hidden items-center gap-1.5 lg:flex">
         <button
           type="button"
@@ -245,7 +244,6 @@ export function TopBar({
         </button>
       </div>
 
-      {/* Shortcuts */}
       <button
         type="button"
         onClick={onOpenShortcuts}
@@ -254,12 +252,11 @@ export function TopBar({
         title="Keyboard shortcuts (?)"
       >
         <Keyboard className="h-3.5 w-3.5" />
-        <kbd className="rounded border border-border/40 bg-surface2/60 px-1.5 py-0.5 text-[8px] text-muted-foreground/40">
+        <kbd className="rounded border border-border/40 bg-surface2/60 px-1.5 py-0.5 text-[10px] text-muted-foreground/40">
           ?
         </kbd>
       </button>
 
-      {/* Theme */}
       <button
         type="button"
         onClick={() => onSettingsChange({ theme: theme === "light" ? "dark" : "light" })}

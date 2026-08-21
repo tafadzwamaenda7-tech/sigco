@@ -4,11 +4,11 @@ import type { LiveInstrumentData } from "@/lib/live-data";
 import { fmtPrice, fmtSignalTime } from "@/lib/format";
 import { buildDemoPositions } from "@/lib/positions";
 import type { PositionStatus } from "@/lib/positions";
-import { Triangle } from "@/components/terminal/primitives";
+import { Triangle, BULL, BEAR, ACCENT } from "@/components/terminal/primitives";
 
 function PnlChip({ pnl }: { pnl: number }) {
   const positive = pnl >= 0;
-  const tone = pnl > 0.5 ? "var(--bull)" : pnl < -0.5 ? "var(--bear)" : "var(--muted-foreground)";
+  const tone = pnl > 0.5 ? BULL : pnl < -0.5 ? BEAR : "var(--muted-foreground)";
   return (
     <span
       className="rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums"
@@ -22,14 +22,14 @@ function PnlChip({ pnl }: { pnl: number }) {
 function StatusChip({ status }: { status: PositionStatus }) {
   const cfg =
     status === "OPEN"
-      ? { t: "OPEN", c: "var(--tvaccent)" }
+      ? { t: "OPEN", c: ACCENT }
       : status === "SCALED"
-        ? { t: "SCALED", c: "var(--bull)" }
+        ? { t: "SCALED", c: BULL }
         : status === "TP"
-          ? { t: "TP", c: "var(--bull)" }
-          : { t: "SL", c: "var(--bear)" };
+          ? { t: "TP", c: BULL }
+          : { t: "SL", c: BEAR };
   return (
-    <span className="font-mono text-[9px] font-bold tracking-wider" style={{ color: cfg.c }}>
+    <span className="font-mono text-[10px] font-bold tracking-wider" style={{ color: cfg.c }}>
       {cfg.t}
     </span>
   );
@@ -54,13 +54,13 @@ export function PositionsPanel({
       <header className="flex items-center justify-between border-b border-border px-3 py-2">
         <h2 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           Positions
-          <span className="rounded-full bg-primary/15 px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-wider text-primary">
+          <span className="rounded-full bg-primary/15 px-1.5 py-px font-mono text-[10px] font-bold uppercase tracking-wider text-primary">
             Paper
           </span>
         </h2>
         <div className="flex items-center gap-2">
           <PnlChip pnl={pnl} />
-          <span className="font-mono text-[10px] text-muted-foreground/50">{positions.length}</span>
+          <span className="font-mono text-[10px] text-muted-foreground/60">{positions.length}</span>
         </div>
       </header>
 
@@ -72,19 +72,14 @@ export function PositionsPanel({
         ) : (
           positions.map((p) => {
             const buy = p.direction === "BUY";
-            const tone = buy ? "var(--bull)" : "var(--bear)";
+            const tone = buy ? BULL : BEAR;
+            const inst = data[p.symbol]?.inst;
+            const digits = inst?.digits ?? 4;
             return (
               <li key={`${p.symbol}-${p.time}`}>
-                <div
-                  role="button"
-                  tabIndex={0}
+                <button
+                  type="button"
                   onClick={() => onSelect(p.symbol)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onSelect(p.symbol);
-                    }
-                  }}
                   className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-surface"
                 >
                   <span
@@ -100,36 +95,44 @@ export function PositionsPanel({
                       </span>
                       <StatusChip status={p.status} />
                     </span>
-                    <span className="block font-mono text-[9px] tabular-nums text-muted-foreground/50">
-                      {p.direction} @ {fmtPrice(p.entry, 4)} · {fmtSignalTime(p.time)}
+                    <span className="block font-mono text-[10px] tabular-nums text-muted-foreground/60">
+                      {p.direction} @ {fmtPrice(p.entry, digits)} · {fmtSignalTime(p.time)}
                     </span>
-                    <span className="mt-0.5 block font-mono text-[9px] tabular-nums text-muted-foreground/40">
+                    <span className="mt-0.5 block font-mono text-[10px] tabular-nums text-muted-foreground/50">
                       {p.size.units >= 1000
                         ? `${(p.size.units / 1000).toFixed(1)}k`
                         : p.size.units.toFixed(1)}{" "}
-                      u · SL {fmtPrice(p.effectiveStop, 4)} / TP {fmtPrice(p.target, 4)} ·{" "}
+                      u · SL {fmtPrice(p.effectiveStop, digits)} / TP {fmtPrice(p.target, digits)} ·{" "}
                       {p.rr.toFixed(1)}R
                       {p.status === "SCALED" && (
-                        <span className="text-bull"> · 50% banked, stop → BE</span>
+                        <span style={{ color: BULL }}> · 50% banked, stop to BE</span>
                       )}
                     </span>
                   </span>
                   <span className="shrink-0">
                     <PnlChip pnl={p.pnl} />
                   </span>
-                  <button
-                    type="button"
+                  <span
+                    role="button"
+                    tabIndex={0}
                     onClick={(e) => {
                       e.stopPropagation();
                       setClosed((prev) => [...prev, `${p.symbol}-${p.time}`]);
                     }}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/30 transition-colors hover:text-foreground/60"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setClosed((prev) => [...prev, `${p.symbol}-${p.time}`]);
+                      }
+                    }}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground/40 transition-colors hover:text-foreground/60"
                     aria-label={`Close ${p.label}`}
                     title="Close position (paper)"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
+                    <X className="h-3.5 w-3.5" />
+                  </span>
+                </button>
               </li>
             );
           })

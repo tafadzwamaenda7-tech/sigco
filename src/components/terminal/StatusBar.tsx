@@ -1,17 +1,15 @@
 import { useEffect, useState } from "react";
 import type { LiveStatus } from "@/lib/live-data";
 import { pad } from "@/lib/format";
-import { ACCENT, BULL, LiveDot } from "@/components/terminal/primitives";
+import { BULL, BEAR, ACCENT, LiveDot } from "@/components/terminal/primitives";
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, XCircle } from "lucide-react";
 
 function UtcClock() {
-  const [now, setNow] = useState<Date | null>(null);
+  const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    setNow(new Date());
     const id = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(id);
   }, []);
-  if (!now) return <span>&nbsp;</span>;
   return (
     <span>
       {pad(now.getUTCHours())}:{pad(now.getUTCMinutes())}:{pad(now.getUTCSeconds())} UTC
@@ -43,13 +41,13 @@ export function StatusBar({
   const feedColor =
     status === "live" ? BULL : status === "connecting" ? ACCENT : "var(--muted-foreground)";
   return (
-    <footer className="shrink-0 border-t border-border bg-panel">
+    <footer className="shrink-0 border-t border-border bg-panel" role="status">
       {error && (
         <div
           className="flex items-center gap-2 border-b border-border px-3 py-1.5 font-mono text-[10px]"
           style={{
-            color: "var(--bear)",
-            background: `color-mix(in srgb, var(--bear) 5%, transparent)`,
+            color: BEAR,
+            background: `color-mix(in srgb, ${BEAR} 5%, transparent)`,
           }}
         >
           <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -65,7 +63,7 @@ export function StatusBar({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 font-mono text-[10px] tabular-nums text-muted-foreground/50">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 font-mono text-[10px] tabular-nums text-muted-foreground/60">
         <span className="flex items-center gap-1.5">
           <ConnectionIcon status={status} />
           <LiveDot color={feedColor} />
@@ -73,14 +71,14 @@ export function StatusBar({
             {feedLabel}
           </span>
         </span>
-        <span className="hidden text-muted-foreground/30 sm:inline">WSS api.derivws.com</span>
+        <span className="hidden sm:inline">WSS api.derivws.com</span>
         <span className="flex items-center gap-1">
-          <span className="text-muted-foreground/30">Instruments:</span>
+          <span>Instruments:</span>
           <span className="font-semibold text-foreground/70">{liveCount}/{total}</span>
         </span>
-        <span className="hidden text-muted-foreground/30 lg:inline">FX + SYNTHETICS</span>
+        <span className="hidden lg:inline">FX + SYNTHETICS</span>
 
-        <span className="ml-auto text-muted-foreground/40">
+        <span className="ml-auto">
           <UtcClock />
         </span>
       </div>

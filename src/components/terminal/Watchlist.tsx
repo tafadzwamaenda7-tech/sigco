@@ -4,6 +4,7 @@ import { type Instrument } from "@/lib/signal-engine";
 import type { LiveInstrumentData } from "@/lib/live-data";
 import { changeSince, fmtPrice } from "@/lib/format";
 import { Sparkline } from "@/components/terminal/Sparkline";
+import { LiveDot } from "@/components/terminal/primitives";
 
 type Row = Instrument & {
   d: LiveInstrumentData | undefined;
@@ -40,8 +41,8 @@ function RowItem({
   return (
     <div
       ref={(el) => register(row.symbol, el)}
-      role="button"
-      tabIndex={0}
+      role="option"
+      aria-selected={active}
       onClick={() => onSelect(row.symbol)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -49,12 +50,12 @@ function RowItem({
           onSelect(row.symbol);
         }
       }}
+      tabIndex={0}
       className={`group flex min-h-[44px] w-full shrink-0 cursor-pointer items-center justify-between gap-3 border-l-2 px-3 py-2.5 text-left transition-all duration-200 lg:min-w-0 ${
         active
           ? "border-l-primary bg-primary/[0.06]"
-          : "border-l-transparent hover:bg-surface"
+          : "border-l-transparent hover:bg-surface focus-visible:bg-surface"
       }`}
-      aria-pressed={active}
     >
       <span className="flex min-w-0 flex-1 items-center gap-2.5">
         <button
@@ -66,7 +67,7 @@ function RowItem({
           className={`shrink-0 rounded-sm p-0.5 transition-colors ${
             pinned
               ? "text-primary"
-              : "text-transparent group-hover:text-muted-foreground/30 hover:!text-primary"
+              : "text-transparent group-hover:text-muted-foreground/40 hover:!text-primary"
           }`}
           aria-label={pinned ? `Unpin ${row.label}` : `Pin ${row.label}`}
           aria-pressed={pinned}
@@ -78,9 +79,9 @@ function RowItem({
           <span className="truncate text-[11px] font-medium leading-tight text-foreground/80">
             {row.label}
           </span>
-          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground/40">
+          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/50">
             {row.derivSymbol}
-            {live && <span className="text-primary">●</span>}
+            {live && <LiveDot color="#22c55e" size={5} />}
           </span>
         </span>
       </span>
@@ -96,7 +97,7 @@ function RowItem({
           >
             {price > 0 ? fmtPrice(price, row.digits) : "—"}
           </span>
-          <span className="mt-0.5 font-mono text-[10px] tabular-nums text-muted-foreground/40">
+          <span className="mt-0.5 font-mono text-[10px] tabular-nums text-muted-foreground/50">
             {row.change !== 0 ? (
               <>
                 <span
@@ -122,7 +123,7 @@ function RowItem({
           </span>
         </span>
       ) : (
-        <span className="shrink-0 font-mono text-[10px] text-muted-foreground/30">·</span>
+        <span className="shrink-0 font-mono text-[10px] text-muted-foreground/40">—</span>
       )}
     </div>
   );
@@ -131,7 +132,6 @@ function RowItem({
 function buildRows(
   universe: Instrument[],
   data: Record<string, LiveInstrumentData>,
-  sparkWindow: number,
 ): Row[] {
   const out: Row[] = [];
   for (const inst of universe) {
@@ -145,7 +145,7 @@ function buildRows(
       const prevClose = d.h1[d.h1.length - 2]?.c ?? 0;
       if (prevClose > 0) changePct = (change / prevClose) * 100;
       tone = change > 0 ? "up" : change < 0 ? "down" : "flat";
-      spark = d.h1.slice(-sparkWindow).map((c) => c.c);
+      spark = d.h1.slice(-36).map((c) => c.c);
     }
     out.push({ ...inst, d, change, changePct, tone, spark });
   }
@@ -180,7 +180,7 @@ export function Watchlist({
   }, []);
 
   const groups = useMemo(() => {
-    const rows = buildRows(universe, data, 36);
+    const rows = buildRows(universe, data);
     const visible = deferred
       ? rows.filter(
           (r) =>
@@ -219,17 +219,15 @@ export function Watchlist({
 
   return (
     <aside className="flex min-h-0 flex-1 flex-col">
-      {/* Header */}
       <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
-        <span className="font-mono text-[9px] font-semibold uppercase tracking-[0.15em] text-muted-foreground">
+        <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.15em] text-muted-foreground">
           Markets
         </span>
-        <span className="font-mono text-[10px] tabular-nums text-muted-foreground/50">
+        <span className="font-mono text-[10px] tabular-nums text-muted-foreground/60">
           {universe.length}
         </span>
       </div>
 
-      {/* Search */}
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
         <Search className="h-3.5 w-3.5 text-muted-foreground/50" />
         <input
@@ -242,17 +240,17 @@ export function Watchlist({
           onKeyDown={handleKeyDown}
           placeholder="Filter..."
           spellCheck={false}
-          className="h-full w-full bg-transparent font-mono text-[11px] text-foreground/70 placeholder:text-muted-foreground/30 focus:outline-none"
+          className="h-full w-full bg-transparent font-mono text-[11px] text-foreground/70 placeholder:text-muted-foreground/40 focus:outline-none"
           aria-label="Filter symbols"
         />
         {filter && (
           <button
             type="button"
             onClick={() => setFilter("")}
-            className="flex h-4 w-4 items-center justify-center rounded text-muted-foreground/40 hover:text-foreground/60"
+            className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground/50 hover:text-foreground/70"
             aria-label="Clear filter"
           >
-            <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5">
               <line x1="2" y1="2" x2="10" y2="10" />
               <line x1="10" y1="2" x2="2" y2="10" />
             </svg>
@@ -260,14 +258,14 @@ export function Watchlist({
         )}
       </div>
 
-      {/* List */}
       <div className="min-h-0 flex-1 overflow-x-auto lg:overflow-y-auto">
         {groups.map((group) => (
           <div key={group.category}>
-            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/50 bg-panel/90 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground/50 backdrop-blur-sm">
-              <span>
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/50 bg-panel/90 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/50 backdrop-blur-sm">
+              <span className="flex items-center gap-1.5">
+                {group.category === "PINNED" && <Star className="h-3 w-3" fill="currentColor" />}
                 {group.category === "PINNED"
-                  ? "★ Pinned"
+                  ? "Pinned"
                   : group.category === "FX"
                     ? "Forex"
                     : "Synthetics"}
@@ -291,8 +289,8 @@ export function Watchlist({
         ))}
         {groups.length === 0 && (
           <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
-            <Search className="h-5 w-5 text-muted-foreground/30" />
-            <p className="text-[11px] leading-relaxed text-muted-foreground/50">
+            <Search className="h-5 w-5 text-muted-foreground/40" />
+            <p className="text-[11px] leading-relaxed text-muted-foreground/60">
               No matches for <span className="font-mono">"{filter}"</span>
             </p>
           </div>
@@ -337,7 +335,7 @@ export function WatchlistStrip({
               {inst.derivSymbol}
             </span>
             {price > 0 && (
-              <span className="font-mono text-[9px] tabular-nums opacity-60">
+              <span className="font-mono text-[10px] tabular-nums opacity-60">
                 {fmtPrice(price, inst.digits)}
               </span>
             )}

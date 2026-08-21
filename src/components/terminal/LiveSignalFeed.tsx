@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react";
-import type { EngineResult, Signal } from "@/lib/signal-engine";
+import type { EngineResult, SignalGrade } from "@/lib/signal-engine";
 import { fmtSignalTime } from "@/lib/format";
+import { GREEN, RED, SIGNAL_KIND_META, SIGNAL_GRADE_META } from "@/components/terminal/primitives";
 
 type FeedEntry = {
   time: number;
@@ -13,16 +14,14 @@ type FeedEntry = {
 function LiveSignalFeedInner({
   result,
   symbol,
-  latestSignal,
 }: {
   result: EngineResult;
   symbol: string;
-  latestSignal: Signal | null;
 }) {
   const entries = useMemo(() => {
     const all: FeedEntry[] = result.signals.map((s) => ({
       time: s.time,
-      kind: s.kind.toUpperCase(),
+      kind: SIGNAL_KIND_META[s.kind]?.label ?? s.kind.toUpperCase(),
       direction: s.direction,
       grade: s.grade,
       symbol,
@@ -33,28 +32,29 @@ function LiveSignalFeedInner({
   if (entries.length === 0) return null;
 
   return (
-    <div className="glass rounded-lg px-2.5 py-2 font-mono text-[9px]">
+    <div className="glass rounded-lg px-2.5 py-2 font-mono text-[10px]">
       <div className="mb-1.5 flex items-center gap-1.5">
-        <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--neon)" }} />
-        <span className="text-[8px] font-bold uppercase tracking-widest text-muted-foreground/40">
+        <span className="h-1.5 w-1.5 rounded-full" style={{ background: GREEN }} />
+        <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60">
           Live Feed
         </span>
       </div>
       <div className="space-y-1">
         {entries.map((e, i) => {
           const isBuy = e.direction === "BUY";
-          const col = isBuy ? "var(--neon)" : "var(--purple-accent)";
+          const col = isBuy ? GREEN : RED;
+          const rowOpacity = i === 0 ? 1 : i === 1 ? 0.7 : i === 2 ? 0.5 : 0.35;
           return (
             <div
               key={`${e.time}-${i}`}
-              className="flex items-center gap-1.5 text-muted-foreground/50"
-              style={{ opacity: 1 - i * 0.2 }}
+              className="flex items-center gap-1.5 text-muted-foreground/60"
+              style={{ opacity: rowOpacity }}
             >
-              <span className="text-muted-foreground/25 tabular-nums">
+              <span className="text-muted-foreground/50 tabular-nums">
                 {fmtSignalTime(e.time)}
               </span>
               <span
-                className="rounded px-1 py-px text-[8px] font-bold uppercase"
+                className="rounded px-1 py-px text-[9px] font-bold uppercase"
                 style={{
                   color: col,
                   background: `color-mix(in srgb, ${col} 10%, transparent)`,
@@ -62,8 +62,10 @@ function LiveSignalFeedInner({
               >
                 {e.direction}
               </span>
-              <span className="text-muted-foreground/30">{e.kind}</span>
-              <span className="text-muted-foreground/20">({e.grade})</span>
+              <span className="text-muted-foreground/50">{e.kind}</span>
+              <span style={{ color: SIGNAL_GRADE_META[e.grade as SignalGrade]?.color ?? "var(--muted-foreground)" }}>
+                ({e.grade})
+              </span>
             </div>
           );
         })}
